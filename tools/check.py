@@ -95,6 +95,9 @@ REQUIRED |= frozenset("""lab/inventory_sql.py lab/test_inventory.py""".split())
 REQUIRED |= frozenset("""web/src/inventory.tsx""".split())
 
 
+REQUIRED |= frozenset("""lab/stress.py lab/test_stress.py""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

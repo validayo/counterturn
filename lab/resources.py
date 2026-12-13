@@ -5,12 +5,12 @@ import sys
 MEMORY = 128 * 1024 * 1024
 
 
-def limit_memory():
+def limit_memory(memory=MEMORY):
     if sys.platform != "win32":
         import resource
 
         _, hard = resource.getrlimit(resource.RLIMIT_AS)
-        ceiling = MEMORY if hard == resource.RLIM_INFINITY else min(hard, MEMORY)
+        ceiling = memory if hard == resource.RLIM_INFINITY else min(hard, memory)
         resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
         return
 
@@ -44,7 +44,7 @@ def limit_memory():
     job = kernel.CreateJobObjectW(None, None)
     info = Extended()
     info.basic.flags = 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
-    info.process_memory = MEMORY
+    info.process_memory = memory
     if (
         not job
         or not kernel.SetInformationJobObject(job, 9, ct.byref(info), ct.sizeof(info))
