@@ -266,6 +266,45 @@ async function simulate<T>(
   if (!res.ok) throw Error(await res.text());
   return res.json();
 }
+type Observation = {
+  elapsed: number;
+  accounting: {
+    terminal: "horizon" | "drained";
+    horizon: number;
+    progress: boolean;
+    safe: boolean;
+    pending: number;
+    ready: number;
+    future: number;
+    active: number;
+    completed: number;
+    exhausted: number;
+    accepted: number;
+    latency_samples: number;
+    unsettled: number;
+  };
+};
+function denseEntry(): Entry {
+  return {
+    ...fresh(),
+    name: "Retry pressure",
+    config: {
+      ...defaults,
+      count: 48,
+      workers: 8,
+      gap: 0,
+      service: 1,
+      start: 0,
+      duration: 500,
+      duplicate: 100,
+      loss: 100,
+      retry: { policy: "fixed", budget: 5, delay: 1 },
+    },
+  };
+}
+function difference(a: number, b: number) {
+  return a + " → " + b + " (" + (b > a ? "+" : "") + (b - a) + ")";
+}
 function fresh(): Entry {
   return {
     name: "Outage recovery",
@@ -301,10 +340,13 @@ export function useDesigner(
     [busy, B] = useState(false),
     [error, Err] = useState(""),
     [info, I] = useState("");
+  const [limit, setLimit] = useState("45"),
+    [preview, setPreview] = useState<Observation>();
   const [rev, U] = useState(0);
   const c = entry.config,
     stock = c.inventory;
   function update(next: Partial<Entry>) {
+    setPreview(undefined);
     edit({
       ...entry,
       ...next,
@@ -339,12 +381,14 @@ export function useDesigner(
     }
   }
   function reset(v: Entry) {
+    setPreview(undefined);
     advancedTo(false);
     edit(v);
     I("");
     Err("");
   }
   function run(v: Entry) {
+    setPreview(undefined);
     void work(async () => {
       const result = await simulate<RecordRun>(v.config);
       if (v.id && v.id !== result.id)
@@ -979,6 +1023,97 @@ export function useDesigner(
             </fieldset>
           </form>
           <aside>
+            <section className="examples">
+              <h3>Reproducible examples</h3>
+              <p>
+                Load a seeded configuration, then run it or edit the inputs.
+              </p>
+              {(
+                [
+                  ["Outage recovery", fresh],
+                  ["Retry pressure", denseEntry],
+                  ["Inventory allocation", stockEntry],
+                ] as const
+              ).map(([label, create]) => (
+                <button
+                  key={label}
+                  disabled={busy}
+                  onClick={() => reset(create())}
+                >
+                  {label}
+                </button>
+              ))}
+            </section>
+            {!stock && (
+              <section className="examples">
+                <h3>Observation window</h3>
+                <label className="field">
+                  Stop at (ms)
+                  <input
+                    disabled={busy}
+                    type="number"
+                    min="1"
+                    max="4000"
+                    value={limit}
+                    onChange={(e) => {
+                      setPreview(undefined);
+                      setLimit(e.target.value);
+                    }}
+                  />
+                </label>
+                <button
+                  disabled={
+                    busy ||
+                    !Number.isInteger(+limit) ||
+                    +limit < 1 ||
+                    +limit > 4000
+                  }
+                  onClick={() =>
+                    void work(async () => {
+                      setPreview(undefined);
+                      setPreview(
+                        await simulate<Observation>(c, { horizon: +limit }),
+                      );
+                    })
+                  }
+                >
+                  Preview window
+                </button>
+                <div role="status">
+                  {preview ? (
+                    <>
+                      <b>
+                        {preview.accounting.terminal === "horizon"
+                          ? "Horizon reached"
+                          : preview.accounting.progress
+                            ? "Drained"
+                            : "Drained with unresolved payments"}{" "}
+                        · {stamp(preview.elapsed)}
+                      </b>
+                      <p>
+                        {preview.accounting.latency_samples} of{" "}
+                        {preview.accounting.accepted} payments reconciled ·{" "}
+                        {preview.accounting.unsettled} refunds outstanding ·
+                        safety {preview.accounting.safe ? "passed" : "failed"}
+                      </p>
+                      <p>
+                        {preview.accounting.completed} attempts completed ·{" "}
+                        {preview.accounting.pending} pending (
+                        {preview.accounting.active} active,{" "}
+                        {preview.accounting.ready} ready,{" "}
+                        {preview.accounting.future} future) ·{" "}
+                        {preview.accounting.exhausted} exhausted
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      Preview the simulated workload at 1–4,000 ms. A full run
+                      uses its usual completion limit.
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
             <section>
               <details className="gridSettings">
                 <summary>Strategy grid · {space.count} candidates</summary>
@@ -1105,6 +1240,14 @@ export function useDesigner(
                   {recipe?.name}
                 </button>
               </>
+            )}
+            {recipe && (mode === "branch" || mode === "compare") && (
+              <button
+                onClick={() => void work(() => restorePoint(recipe.point))}
+              >
+                Fork · {displayName(recipe.point.parent)} at{" "}
+                {stamp(recipe.point.at)}
+              </button>
             )}
             {entry.points.length > 0 && (
               <select
@@ -1392,6 +1535,60 @@ export function useDesigner(
                   {" · "}
                   {sourceLabel(recipe)}
                 </section>
+              </div>
+              <div className="outcomeLine">
+                <strong>Final simulation · A → B</strong>
+                {child.domain === "inventory" &&
+                baseline.domain === "inventory" ? (
+                  <>
+                    <span>
+                      Full orders{" "}
+                      {difference(
+                        baseline.run.metrics.fulfilled,
+                        child.run.metrics.fulfilled,
+                      )}
+                    </span>
+                    <span>
+                      Shipped units{" "}
+                      {difference(
+                        baseline.run.metrics.units,
+                        child.run.metrics.units,
+                      )}
+                    </span>
+                    <span>
+                      Expired{" "}
+                      {difference(
+                        baseline.run.metrics.expired,
+                        child.run.metrics.expired,
+                      )}
+                    </span>
+                  </>
+                ) : child.domain !== "inventory" &&
+                  baseline.domain !== "inventory" ? (
+                  <>
+                    <span>
+                      Confirmed{" "}
+                      {difference(
+                        baseline.run.metrics.confirmed,
+                        child.run.metrics.confirmed,
+                      )}
+                    </span>
+                    <span>
+                      Refunds settled{" "}
+                      {difference(
+                        baseline.run.metrics.settled,
+                        child.run.metrics.settled,
+                      )}
+                    </span>
+                    <span>
+                      Unresolved{" "}
+                      {difference(
+                        baseline.run.metrics.unresolved.length,
+                        child.run.metrics.unresolved.length,
+                      )}
+                    </span>
+                  </>
+                ) : null}
               </div>
               <Session owner={child} scope={baseline.id}>
                 {child.domain === "inventory" &&

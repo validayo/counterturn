@@ -209,6 +209,7 @@ def run(request, *, batch=False):
         raise ValueError("Unexpected request")
     if "version" not in request and set(request) not in (
         {"config"},
+        {"config", "horizon"},
         {"config", "at"},
         {"config", "at", "change", "checkpoint"},
     ):
@@ -232,6 +233,17 @@ def run(request, *, batch=False):
         0,
         strategy=config["retry"],
     )
+    if set(request) == {"config", "horizon"}:
+        h = request["horizon"]
+        if type(h) is not int or not 1 <= h <= 4000:
+            raise ValueError("Observation bounds")
+        raw = resume(source, horizon=h)
+        measured = measure(trace, raw, config["workers"])
+        return dict(
+            workload=digest(trace),
+            accounting=measured["accounting"],
+            elapsed=raw["duration"],
+        )
     if "version" in request:
         return lineage(request, config, trace, source, batch=batch)
     result = dict(workload=digest(trace), trace=trace)

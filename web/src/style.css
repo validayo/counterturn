@@ -2408,3 +2408,61 @@ aside .axisLine strong {
     padding: var(--s3);
   }
 }
+
+.examples {
+  display: grid;
+  gap: var(--s3);
+  align-content: start;
+}
+.examples :is(h3, p) {
+  margin-block: 0;
+}
+.examples button {
+  justify-content: flex-start;
+}
+.outcomeLine,
+.clusterHint {
+  padding: var(--s3) var(--s4);
+  font-size: var(--small);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.outcomeLine {
+  display: flex;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.outcomeLine strong {
+  color: var(--mint);
+}
+.flowCounts {
+  padding-inline: 0;
+  border-top: 1px solid var(--line);
+}
+.bar.cluster {
+  color: var(--blue);
+}
+@media (max-width: 600px) {
+  .stockLedger,
+  .stockOrders,
+  .stockDetail section {
+    padding: var(--s3);
+  }
+  .stockOrders button {
+    min-height: 36px;
+  }
+  .flowCounts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--s2);
+  }
+  .examples {
+    gap: var(--s2);
+  }
+  .outcomeLine,
+  .clusterHint {
+    padding: var(--s2) var(--s3);
+  }
+}

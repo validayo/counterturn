@@ -832,3 +832,44 @@ test("reserve and release multi-item orders, compare policies and replay a neste
   await button(p, "Compare to original").click();
   await expect(p.locator(".outcomes")).toContainText("14 expired");
 });
+
+test("inspect unfinished attempts and navigate a grouped retry history", async ({
+  page: p,
+}) => {
+  const btn = (name: string) => button(p, name);
+  await btn("Design").click();
+  await btn("Retry pressure").click();
+  await p.getByLabel("Stop at (ms)").fill("1");
+  await btn("Preview window").press("Enter");
+  await expect(p.locator(".examples [role=status]")).toContainText(
+    "Horizon reached",
+  );
+  await expect(p.locator(".examples [role=status]")).toContainText("8 active");
+  await p.getByLabel("Stop at (ms)").fill("4000");
+  await expect(p.locator(".examples [role=status]")).not.toContainText(
+    "Horizon reached",
+  );
+  await btn("Preview window").click();
+  await expect(p.locator(".examples [role=status]")).toContainText(
+    "Drained with unresolved payments",
+  );
+  await btn("Run experiment").click();
+  await expect(p.locator(".clusterHint")).toBeVisible();
+  expect(await p.locator(".bar").count()).toBeLessThan(200);
+  const select = p.getByLabel("Select event", { exact: true });
+  await select.selectOption("255");
+  await expect(select).toHaveValue("255");
+  await expect(p.locator(".bar.cluster.selected")).toHaveCount(1);
+  for (let j = 0; j < 2; j++) {
+    const scan = await new AxeBuilder({ page: p })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(scan.violations).toEqual([]);
+    await btn("Change theme").click();
+  }
+  await btn("Zoom in").press("Enter");
+  await expect(p.locator(".bar")).toHaveCount(576);
+  await btn("Events").click();
+  await p.keyboard.press("End");
+  await expect(p.locator(".row[aria-pressed=true]")).toContainText("#575");
+});
