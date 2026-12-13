@@ -48,6 +48,17 @@ def audit(trace, state):
             winners[s] = i
             if t >= jobs[i]["expires"]:
                 bad.add("expired")
+    # A transfer needs a valid reason, not just a matching outbox row.
+    winning_times = {s: t for i, s, k, c, t in state["ledger"] if k == "confirm"}
+    decided_at = {i: t for i, s, k, c, t in state["ledger"]}
+    for i, s, k, c, t in state["ledger"]:
+        if (
+            k == "refund"
+            and i in allowed.get(s, set())
+            and t < jobs[i]["expires"]
+            and winning_times.get(s, float("inf")) > t
+        ):
+            bad.add("unjustified_refund")
     boxes = {}
     for i, c, ack in state["outbox"]:
         if i in boxes or effects.get(i) != "refund" or expected.get(i) != c:
@@ -59,6 +70,8 @@ def audit(trace, state):
             bad.add("duplicate_settlement")
         if i not in boxes or effects.get(i) != "refund" or expected.get(i) != c:
             bad.add("unauthorized_refund")
+        if t < decided_at.get(i, 0):
+            bad.add("premature_settlement")
         paid.add(i)
         settled += c
     incomplete = set()
