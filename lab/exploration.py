@@ -3,6 +3,8 @@
 from itertools import product
 from math import isfinite, prod
 
+from evaluation import utility
+
 MAX_CANDIDATES = 24
 AXES = ("workers", "policy", "delay", "budget")
 
@@ -29,7 +31,7 @@ def choices(grid):
     return list(product(*(sorted(grid[key]) for key in AXES)))
 
 
-def summarize(result, parent, config):
+def summarize(result, parent, config, constraints=None):
     m = result["run"]["metrics"]
     before, after = parent["metrics"]["winners"], m["winners"]
     changes = sorted(
@@ -40,6 +42,20 @@ def summarize(result, parent, config):
         reasons.append(f"{len(m['unresolved'])} unresolved")
     if m["reconciled"] != config["count"]:
         reasons.append("Incomplete reconciliation")
+    quality = utility(result["trace"], result["run"]["state"], m)
+    if m.get("horizon_limited"):
+        reasons.append("Observation window ended")
+    if constraints is not None:
+        if (
+            type(constraints) is not dict
+            or constraints.keys() != {"minimum", "maxExpired"}
+            or any(type(v) is not int or not 0 <= v <= 48 for v in constraints.values())
+        ):
+            raise ValueError("Outcome bounds")
+        if (quality["valid_confirmations"] or 0) < constraints["minimum"]:
+            reasons.append("Confirmation minimum missed")
+        if quality["expired_refunds"] > constraints["maxExpired"]:
+            reasons.append("Expired refund limit exceeded")
     capacity = m.get("capacity_ms", m["elapsed"] * config["workers"])
     recovery = m["recovery"] if config["duration"] else 0
     objectives = [m["p95"], capacity, m["busy"], m["amplification"], recovery]
@@ -51,6 +67,7 @@ def summarize(result, parent, config):
         step=result["step"],
         metrics=m,
         changed=changes,
+        utility=quality,
         objectives=objectives,
         reasons=reasons,
         exhausted=len(result["run"]["state"]["exhausted"]),

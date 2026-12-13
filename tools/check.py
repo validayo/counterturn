@@ -80,6 +80,9 @@ REQUIRED |= frozenset("""web/src/strategies.tsx""".split())
 REQUIRED |= {".gitleaksignore"}
 
 
+REQUIRED |= frozenset("""lab/test_accounting.py""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

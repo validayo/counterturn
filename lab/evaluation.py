@@ -10,6 +10,61 @@ from model import percentile
 from workloads import HOLDOUT, POLICIES, CAPACITIES
 
 
+def utility(trace, state, verdict):
+    jobs = {j["id"]: j for j in trace["jobs"]}
+    expired = sum(
+        k == "refund" and t >= jobs[i]["expires"]
+        for i, _, k, _, t in state["ledger"]
+        if i in jobs
+    )
+    slots = len({j["slot"] for j in jobs.values()})
+    valid = verdict["confirmed"] if not verdict["violations"] else None
+    return dict(
+        valid_confirmations=valid,
+        expired_refunds=expired,
+        requested_slots=slots,
+        fulfilment=valid / slots if slots and valid is not None else None,
+    )
+
+
+def accounting(trace, run, metrics):
+    """Attempt ledger at a closed observation boundary, independent of financial progress."""
+    end = run["duration"]
+    terminal = run.get("terminal", {})
+    waiting = terminal.get("queue", [])
+    active = terminal.get("busy", [])
+    completed = metrics["attempts"]
+    started = completed + len(active)
+    admitted = started + sum(t[0] <= end for t in waiting)
+    requested = started + len(waiting)
+    due = len(run["state"]["outbox"])
+    settled = metrics["settled"]
+    limited = bool(waiting or active or settled < due)
+    return dict(
+        version=2,
+        horizon=terminal.get("horizon"),
+        terminal="horizon" if limited else "drained",
+        requested=requested,
+        admitted=admitted,
+        started=started,
+        completed=completed,
+        pending=requested - completed,
+        ready=admitted - started,
+        future=requested - admitted,
+        active=len(active),
+        completed_busy=metrics["busy"],
+        partial_busy=sum(end - t[4] for t in active),
+        exhausted=len(run["state"].get("exhausted", [])),
+        refund_obligations=due,
+        unsettled=due - settled,
+        accepted=len(trace["jobs"]),
+        latency_samples=metrics["reconciled"],
+        safe=not metrics["violations"],
+        progress=not limited and not metrics["unresolved"],
+        **utility(trace, run["state"], metrics),
+    )
+
+
 def measure(trace, run, w):
     events = run["events"]
     state = run["state"]
@@ -51,6 +106,19 @@ def measure(trace, run, w):
                 ready = max(ready, events[item["parent"]]["end"])
             changes.extend([(min(ready, e["start"]), 1), (e["start"], -1)])
         links.append(item)
+    terminal = run.get("terminal")
+    if terminal:
+        # Apply the same readiness rule to attempts missing from the completed spans.
+        def ready_at(task):
+            due, delivery, _, _ = task
+            return max(due, events[last[delivery]]["end"] if delivery in last else 0)
+
+        for task in terminal["queue"]:
+            ready = ready_at(task)
+            if ready <= duration:
+                changes.append((ready, 1))
+        for _, _, _, task, start in terminal["busy"]:
+            changes.extend([(ready_at(task), 1), (start, -1)])
     depth = peak = 0
     pressure = []
     for t, group in grouped(changes):
@@ -89,6 +157,16 @@ def measure(trace, run, w):
             peak_workers=max(row[2] for row in changes),
             utilization=busy / area,
         )
+    if terminal:
+        a = result["accounting"] = accounting(trace, run, metrics)
+        total = a["completed_busy"] + a["partial_busy"]
+        metrics.update(
+            busy=total,
+            attempts=a["started"],
+            amplification=a["started"] / deliveries,
+            utilization=total / metrics.get("capacity_ms", duration * w),
+            horizon_limited=a["terminal"] == "horizon",
+        )
     return result
 
 
@@ -109,7 +187,12 @@ def paired(a, b):
 
 
 def eligible(m):
-    return not m["violations"] and not m["unresolved"] and m["p95"] is not None
+    return (
+        not m.get("horizon_limited")
+        and not m["violations"]
+        and not m["unresolved"]
+        and m["p95"] is not None
+    )
 
 
 def order(group, key):

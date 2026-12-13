@@ -95,7 +95,13 @@ def freeze(source, at, parent=None, **decision):
 
 def lineage(request, config, trace, source):
     searching = "grid" in request
+    constraints = None
     if searching:
+        if "constraints" in request:
+            request = request.copy()
+            constraints = request.pop("constraints")
+            if constraints is None:
+                raise ValueError("Outcome bounds")
         fields(
             request,
             {"version": (1, 1)},
@@ -147,7 +153,7 @@ def lineage(request, config, trace, source):
         )
         result["id"] = digest(result)
     if searching:
-        return summarize(result, parent, config)
+        return summarize(result, parent, config, constraints)
     if "at" in request:
         source, point = freeze(
             source, request["at"], result["id"] if path else None, **decision
