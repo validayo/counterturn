@@ -12,12 +12,19 @@ export type Candidate = {
   workload: string;
   metrics: Metrics;
   step: Step;
+  utility: {
+    valid_confirmations: number | null;
+    expired_refunds: number;
+    fulfilment: number | null;
+  };
   exhausted: number;
   changed: number[];
   objectives: (number | null)[];
   reasons: string[];
 };
 export const initialGrid = {
+  minimum: "0",
+  maxExpired: "48",
   workers: "2, 4, 6",
   delay: "20",
   budget: "0, 4",
@@ -38,15 +45,23 @@ export function parseGrid(v: Draft) {
     delay: read(v.delay),
     budget: read(v.budget),
   };
-  const valid = axes.every(
-    ([key, , lo, hi]) =>
-      grid[key].every((x) => x >= lo && x <= hi) &&
-      new Set(grid[key]).size === grid[key].length,
-  );
+  const constraints = {
+    minimum: Number(v.minimum),
+    maxExpired: Number(v.maxExpired),
+  };
+  const valid =
+    [v.minimum, v.maxExpired].every(
+      (s) => /^\d+$/.test(s) && Number(s) <= 48,
+    ) &&
+    axes.every(
+      ([key, , lo, hi]) =>
+        grid[key].every((x) => x >= lo && x <= hi) &&
+        new Set(grid[key]).size === grid[key].length,
+    );
   const count = valid
     ? Object.values(grid).reduce((n, list) => n * list.length, 1)
     : 0;
-  return { grid, count, valid: count > 0 && count <= 24 };
+  return { grid, constraints, count, valid: count > 0 && count <= 24 };
 }
 export function GridFields({
   value,
@@ -56,6 +71,7 @@ export function GridFields({
   set: (v: Draft) => void;
 }) {
   const { count, valid } = parseGrid(value);
+  const [bounds, showBounds] = useState(false);
   return (
     <div className="optionGrid">
       <div className="gridAxes">
@@ -74,6 +90,47 @@ export function GridFields({
           </label>
         ))}
       </div>
+      <button
+        type="button"
+        aria-expanded={bounds}
+        onClick={() => showBounds(!bounds)}
+      >
+        Reservation requirements · optional
+      </button>
+      {bounds && (
+        <div>
+          <div className="gridAxes">
+            {(["minimum", "maxExpired"] as const).map((k) => (
+              <label className="field" key={k}>
+                <span>
+                  {k === "minimum"
+                    ? "Minimum confirmations"
+                    : "Maximum expired refunds"}
+                </span>
+                <input
+                  type="number"
+                  aria-label={
+                    k === "minimum"
+                      ? "Minimum confirmations"
+                      : "Maximum expired refunds"
+                  }
+                  min="0"
+                  max="48"
+                  step="1"
+                  value={value[k]}
+                  onChange={(e) => set({ ...value, [k]: e.target.value })}
+                />
+                <small>Whole number · 0–48</small>
+              </label>
+            ))}
+          </div>
+          <p>
+            Fulfilment is confirmed slots divided by requested slots. Expired
+            refunds were decided at or after the reservation deadline. These
+            bounds filter outcomes separately from safety.
+          </p>
+        </div>
+      )}
       <div className="axisLine" role="group" aria-label="Search retry policies">
         {["fixed", "backoff", "jitter"].map((p, i) => (
           <label key={p}>
@@ -95,13 +152,14 @@ export function GridFields({
         <strong className={valid ? "" : "red"} role="status">
           {count
             ? count + " candidates · limit 24"
-            : "Check comma-separated values and select a policy"}
+            : "Check ranges, reservation requirements and retry policies"}
         </strong>
       </div>
     </div>
   );
 }
 export type Search = {
+  bounds: string;
   rows: Candidate[];
   total: number;
   phase: "Running" | "Complete" | "Cancelled" | "Stopped";
@@ -349,6 +407,12 @@ export function StrategyResults({
                   {active.exhausted} exhausted deliveries
                 </p>
                 <p>
+                  {active.utility.fulfilment == null
+                    ? "Unknown"
+                    : fmt(100 * active.utility.fulfilment, 1) + "%"}{" "}
+                  fulfilment · {active.utility.expired_refunds} expired refunds
+                </p>
+                <p>
                   {active.metrics.p95 == null
                     ? "p95 unavailable"
                     : stamp(active.metrics.p95) +
@@ -372,6 +436,7 @@ export function StrategyResults({
               <p>No matching candidates.</p>
             )}
           </div>
+          <p>Applied limits · {search.bounds}. </p>
           <p>
             Minimize p95, capacity, busy time, attempts per delivery and
             recovery together. Recovery is zero without an outage. Equal
@@ -401,6 +466,8 @@ export function StrategyResults({
                       "Recovery ms",
                       "Unresolved",
                       "Queue peak",
+                      "Confirmed",
+                      "Expired refunds",
                     ].map((v) => (
                       <th scope="col" key={v}>
                         {v}
@@ -427,6 +494,8 @@ export function StrategyResults({
                       ))}
                       <td>{r.metrics.unresolved.length}</td>
                       <td>{r.metrics.queue_peak}</td>
+                      <td>{r.metrics.confirmed}</td>
+                      <td>{r.utility.expired_refunds}</td>
                     </tr>
                   ))}
                 </tbody>

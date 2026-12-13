@@ -482,6 +482,11 @@ export function useDesigner(
     const controller = new AbortController();
     cancel.current = controller;
     const job: Search = {
+      bounds:
+        space.constraints.minimum +
+        " minimum confirmations, " +
+        space.constraints.maxExpired +
+        " maximum expired refunds",
       rows: [],
       total: space.count,
       phase: "Running",
@@ -504,6 +509,7 @@ export function useDesigner(
               version: 1,
               path: pathOf(owner),
               grid: space.grid,
+              constraints: space.constraints,
               index,
               at: p.at,
               parent,
@@ -625,7 +631,7 @@ export function useDesigner(
     <main className="studio">
       <div className="toolbar">
         <span className="simulated">
-          <SlidersHorizontal /> Synthetic · Virtual time
+          <SlidersHorizontal /> Bookings · Synthetic · Virtual time
         </span>
         {mode !== "form" && (
           <>
@@ -1055,6 +1061,12 @@ export function useDesigner(
                   </>
                 )}
                 {search?.phase === "Running" && (
+                  <span>
+                    Cancellation stops new requests. One active computation may
+                    finish within five seconds.
+                  </span>
+                )}
+                {search?.phase === "Running" && (
                   <button onClick={() => cancel.current?.abort()}>
                     Cancel search
                   </button>
@@ -1113,7 +1125,10 @@ export function useDesigner(
             shown && (
               <>
                 <div className="runhint">
-                  Final simulation · {status(shown.run.metrics)} ·{" "}
+                  Final simulation · Safety{" "}
+                  {shown.run.metrics.violations.length ? "failed" : "passed"} ·{" "}
+                  {status(shown.run.metrics)} · {shown.run.metrics.confirmed}/
+                  {Math.ceil(c.count / 2)} slots confirmed ·{" "}
                   {shown.run.metrics.reconciled}/{c.count} reconciled ·{" "}
                   {shown.run.state.exhausted?.length ?? 0} exhausted deliveries
                   ·{" "}

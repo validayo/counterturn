@@ -679,3 +679,26 @@ test("reproduce a pre-versioned continuation before upgrading its recipe", async
   await button(p, "Saved alternative").click();
   await expect(p.locator(".runhint")).toContainText("18/18 reconciled");
 });
+
+test("separate expired reservations from financial safety and archived evidence", async ({
+  page: p,
+}) => {
+  await frozen(p);
+  await button(p, "Explore strategies").click();
+  await p.getByText("Reservation requirements · optional").click();
+  await p.getByLabel("Minimum confirmations").fill("10");
+  await p.getByLabel("Retry budgets", { exact: true }).fill("4");
+  await p.getByLabel("Worker counts").fill("4");
+  await button(p, "Start search").click();
+  await expect(p.locator(".progressLine")).toContainText(
+    "3 of 3 executed · 0 feasible",
+  );
+  await expect(p.locator(".detailScore")).toContainText(
+    "Confirmation minimum missed",
+  );
+  await expect(p.locator(".detailScore")).toContainText("18 reconciled");
+  await button(p, "Validation").click();
+  await expect(
+    p.getByRole("note").filter({ hasText: "Archived booking study" }),
+  ).toContainText("simulation only");
+});

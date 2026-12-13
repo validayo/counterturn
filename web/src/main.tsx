@@ -523,6 +523,13 @@ function App() {
                 </Session>
               ) : (
                 <Session key={w.rule + x.id} owner={x.summary[w.rule]}>
+                  <div className="note" role="note">
+                    Archived booking study · {name || "Imported evidence"}. This
+                    evidence applies only to its recorded workloads.
+                    {custom && studio.active
+                      ? " " + studio.active.name + " remains simulation only."
+                      : ""}
+                  </div>
                   <Validation x={x} rule={w.rule} />
                 </Session>
               )}
