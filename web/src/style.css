@@ -2371,7 +2371,17 @@ aside .axisLine strong {
   .stockRows {
     gap: var(--s2);
   }
-  .stockPlot .playtools label,
+  .stockPlot .playtools label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+  .stockTimeline .bar span {
+    display: none;
+  }
+  .stockOrders > div {
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  }
   .stockPlot .playtools select {
     width: 100%;
   }

@@ -751,6 +751,20 @@ test("reserve and release multi-item orders, compare policies and replay a neste
   await inspectInventoryLayout(p);
   await button(p, "Run experiment").press("Enter");
   await expect(p.locator(".runhint")).toContainText("14 expired");
+  await p.setViewportSize({ width: 390, height: 844 });
+  await expect(p.locator(".stockTimeline .bar span").first()).toBeHidden();
+  const picker = p.locator(".stockPlot .playtools label");
+  expect(
+    await picker.evaluate((label) => {
+      const box = label.querySelector("select")!.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label.firstChild!);
+      return (
+        text.getClientRects().length === 1 &&
+        box.top >= text.getBoundingClientRect().bottom
+      );
+    }),
+  ).toBe(true);
   const events = p.getByLabel("Select event", { exact: true });
   await events.selectOption("3");
   await expect(p.locator(".stockDetail")).toContainText("Order 2 · cancelled");
