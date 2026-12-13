@@ -615,7 +615,7 @@ export function differences(a: Run, b: Run) {
 }
 
 type Score = { reasons: string[]; objectives: (number | null)[] };
-export function pareto(rows: Score[]) {
+export function pareto(rows: Score[], maximize: number[] = []) {
   const feasible = (r: Score) =>
     !r.reasons.length &&
     r.objectives.length === 5 &&
@@ -626,10 +626,100 @@ export function pareto(rows: Score[]) {
       ? "Rejected"
       : pool.some(
             (q) =>
-              q.objectives.every((x, i) => x! <= r.objectives[i]!) &&
-              q.objectives.some((x, i) => x! < r.objectives[i]!),
+              q.objectives.every((x, i) =>
+                maximize.includes(i)
+                  ? x! >= r.objectives[i]!
+                  : x! <= r.objectives[i]!,
+              ) &&
+              q.objectives.some((x, i) =>
+                maximize.includes(i)
+                  ? x! > r.objectives[i]!
+                  : x! < r.objectives[i]!,
+              ),
           )
         ? "Dominated"
         : "Frontier",
   );
+}
+
+export type StockChange = { rule: string; expiry: number };
+export type StockTrace = {
+  initial: number[];
+  receipt: number[];
+  arrival: number;
+  orders: {
+    id: number;
+    need: number[];
+    at: number;
+    cancel: number | null;
+    delay: number;
+    duplicate: number | null;
+  }[];
+};
+export type StockEvent = {
+  id: number;
+  order: number;
+  worker: number | "stock";
+  start: number;
+  end: number;
+  status: string;
+  action: string;
+  units: number[];
+  free: number[];
+  shipped: number[];
+  deadline: number | null;
+  duplicate: boolean;
+  rule: string | null;
+};
+export type StockMetrics = {
+  elapsed: number;
+  busy: number;
+  peak_workers: number;
+  capacity_ms: number;
+  queue_peak: number;
+  utilization: number;
+  p95: number | null;
+  empty_ms: number;
+  units: number;
+  requested: number;
+  fulfilled: number;
+  partial: number;
+  cancelled: number;
+  expired: number;
+  shortage: number;
+  violations: string[];
+  pending: number[];
+};
+export type StockRun = {
+  domain: "inventory";
+  events: StockEvent[];
+  metrics: StockMetrics;
+  capacity: [number, number, number][];
+  pressure: [number, number][];
+  state: {
+    orders: { status: string; units: number[] }[];
+    free: number[];
+    shipped: number[];
+  };
+};
+export const orderName = (id: number) =>
+  id < 0 ? "Restock" : "Order " + (id + 1);
+export function workerStatus(
+  r: Pick<Run, "events" | "capacity"> | StockRun,
+  t: number,
+  i: number,
+) {
+  const target = r.capacity?.findLast((row) => row[0] <= t)?.[1] ?? Infinity;
+  const active = r.events.some(
+    (e) => e.worker === i && e.start <= t && e.end > t,
+  );
+  return i < target
+    ? active
+      ? "Active"
+      : "Idle"
+    : active
+      ? "Draining"
+      : r.capacity?.some((row) => row[0] <= t && row[1] > i)
+        ? "Retired"
+        : "Offline";
 }

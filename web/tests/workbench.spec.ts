@@ -523,6 +523,16 @@ test("replay nested capacity changes and switch synchronized timelines", async (
   await button(p, "Run continuation").click();
   await button(p, "Add capacity").click();
   await expect(p.locator(".strip")).toContainText("6 effective");
+  expect(
+    await p.locator(".node.worker").evaluateAll((nodes) =>
+      nodes.every((n) => {
+        const [a, b] = Array.from(n.querySelectorAll("text"), (t) =>
+          t.getBoundingClientRect(),
+        );
+        return b.left > a.right;
+      }),
+    ),
+  ).toBe(true);
   await expect(button(p, "Checkpoint")).toBeDisabled();
   await p.getByLabel("Select event", { exact: true }).selectOption("4");
   await p.getByRole("button", { name: /Checkpoint ·/ }).click();
@@ -701,4 +711,103 @@ test("separate expired reservations from financial safety and archived evidence"
   await expect(
     p.getByRole("note").filter({ hasText: "Archived booking study" }),
   ).toContainText("simulation only");
+});
+
+async function inspectInventoryLayout(p: Page) {
+  for (let i = 0; i < 2; i++) {
+    for (const width of [1920, 1440, 1024, 768, 390, 320]) {
+      await p.setViewportSize({ width, height: 900 });
+      const measured = await p.evaluate(
+        () => document.documentElement.scrollWidth,
+      );
+      expect
+        .soft(measured, "page width at " + width)
+        .toBeLessThanOrEqual(width);
+    }
+    await p.setViewportSize({ width: i ? 390 : 1440, height: 900 });
+    const scan = await new AxeBuilder({ page: p })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect
+      .soft(
+        scan.violations.map((v) => [
+          v.id,
+          v.nodes[0].target,
+          v.nodes[0].failureSummary,
+        ]),
+      )
+      .toEqual([]);
+    await button(p, "Change theme").click();
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
+}
+test("reserve and release multi-item orders, compare policies and replay a nested fork", async ({
+  page: p,
+}) => {
+  test.setTimeout(120000);
+  await button(p, "Design").click();
+  await p.getByLabel("Experiment domain").selectOption("inventory");
+  await expect(p.getByLabel("Retry policy")).toHaveCount(0);
+  await inspectInventoryLayout(p);
+  await button(p, "Run experiment").press("Enter");
+  await expect(p.locator(".runhint")).toContainText("14 expired");
+  const events = p.getByLabel("Select event", { exact: true });
+  await events.selectOption("3");
+  await expect(p.locator(".stockDetail")).toContainText("Order 2 · cancelled");
+  await events.selectOption("4");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).press("Enter");
+  await expect(p.getByLabel("New lifetime")).toHaveValue("40");
+  await expect(p.getByLabel("Future allocation", { exact: true })).toHaveValue(
+    "complete",
+  );
+  await inspectInventoryLayout(p);
+  await button(p, "Explore strategies").click();
+  await p.getByLabel("Lifetimes (ms)").fill("6,6");
+  await expect(button(p, "Start search")).toBeDisabled();
+  await p.getByLabel("Lifetimes (ms)").fill("6,40");
+  await button(p, "Start search").click();
+  await expect(p.locator(".progressLine")).toContainText(
+    "Complete · 12 of 12",
+    { timeout: 30000 },
+  );
+  await expect(button(p, "Start search")).toBeHidden();
+  await p.getByLabel("Horizontal axis").selectOption("4");
+  await p.getByLabel("Filter candidates").selectOption("Frontier");
+  await expect(p.locator(".scoreTable tbody tr")).toHaveCount(8);
+  await p.locator(".scatter button").first().press("Enter");
+  expect(
+    await p
+      .locator(".scatter small")
+      .evaluateAll((ticks) =>
+        ticks.every(
+          (t) =>
+            t.getClientRects().length === 1 &&
+            t.getBoundingClientRect().height < 25,
+        ),
+      ),
+  ).toBe(true);
+  await button(p, "4 workers · partial · 40 ms").press("Enter");
+  await expect(p.locator(".detailScore")).toContainText("26/33 units");
+  await inspectInventoryLayout(p);
+  await button(p, "Open candidate").click();
+  await expect(p.locator(".runhint")).toContainText("11 full");
+  await events.selectOption("6");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await p.getByLabel("Worker target").fill("1");
+  await p.getByLabel("Branch name").fill("Retire");
+  await button(p, "Run continuation").click();
+  await expect(p.locator(".pair .duo").first()).toContainText("A · Candidate");
+  await expect(p.locator(".pair .strip").last()).toContainText("Draining");
+  await button(p, "Next event").click();
+  const [a, b] = await p.getByTestId("cursor").allTextContents();
+  expect(a.split(" · ")[0]).toEqual(b.split(" · ")[0]);
+  await button(p, "Lineage · 2").press("Enter");
+  await expect(p.locator(".lineage ul ul")).toContainText("Retire");
+  await inspectInventoryLayout(p);
+  await p.reload();
+  await button(p, "Design").click();
+  await button(p, "Reproduce").click();
+  await p.getByLabel("Reopen branch").selectOption("0");
+  await button(p, "Compare to original").click();
+  await expect(p.locator(".outcomes")).toContainText("14 expired");
 });

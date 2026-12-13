@@ -235,6 +235,7 @@ function App() {
               <optgroup label="Local experiments">
                 {studio.items.map((item) => (
                   <option key={item.key} value={"local:" + item.key}>
+                    {item.config.inventory ? "Inventory" : "Bookings"} ·{" "}
                     {item.name} · {item.config.seed}
                   </option>
                 ))}
