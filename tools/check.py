@@ -62,6 +62,11 @@ REQUIRED |= frozenset(
 REQUIRED |= frozenset("""lab/test_lineage.py""".split())
 
 
+REQUIRED |= frozenset(
+    """lab/exploration.py lab/resources.py lab/test_exploration.py""".split()
+)
+
+
 def publishable(path):
     return path in REQUIRED
 

@@ -5,6 +5,7 @@ import random
 import sys
 
 from evaluation import measure
+from exploration import choices, summarize
 from model import digest
 from virtual import begin, checkpoint, resume
 
@@ -93,6 +94,30 @@ def freeze(source, at, parent=None, **decision):
 
 
 def lineage(request, config, trace, source):
+    searching = "grid" in request
+    if searching:
+        fields(
+            request,
+            {"version": (1, 1)},
+            {"config", "path", "grid", "index", "checkpoint", "parent", "at"},
+        )
+        grid = choices(request["grid"])
+        index = request["index"]
+        if (
+            type(index) is not int
+            or not 0 <= index < len(grid)
+            or type(request["path"]) is not list
+        ):
+            raise ValueError("Grid index")
+        workers, policy, delay, budget = grid[index]
+        step = dict(
+            workers=workers,
+            parent=request["parent"],
+            at=request["at"],
+            checkpoint=request["checkpoint"],
+            change=dict(policy=policy, delay=delay, budget=budget),
+        )
+        request = dict(config=config, version=1, path=[*request["path"], step])
     fields(
         request,
         {"version": (1, 1)},
@@ -115,11 +140,14 @@ def lineage(request, config, trace, source):
         if step["checkpoint"] != point["id"]:
             raise ValueError("Stale checkpoint")
         decision = dict(change=strategy(step["change"]), workers=step["workers"])
+        parent = result["run"]
         raw = resume(source, **decision)
         result = dict(
             base, point=point, step=step, run=measure(trace, raw, config["workers"])
         )
         result["id"] = digest(result)
+    if searching:
+        return summarize(result, parent, config)
     if "at" in request:
         source, point = freeze(
             source, request["at"], result["id"] if path else None, **decision
@@ -175,6 +203,9 @@ def parse(body):
 
 
 if __name__ == "__main__":
+    from resources import limit_memory
+
+    limit_memory()
     try:
         output = json.dumps(
             run(parse(sys.stdin.buffer.read(2049))),
