@@ -76,8 +76,14 @@ def normal(stage, pid, **context):
     pass
 
 
-def claim(db, trace, policy, now, hook=normal, *, finite=None):
+def claim(db, trace, policy, now, hook=normal, *, finite=None, phases=None):
+    def stamp(name):
+        if phases is not None:
+            phases[name] = now()
+
+    stamp("request")
     with db.transaction():
+        stamp("transaction")
         job = db.execute(
             """SELECT i.id,i.pid,i.tries,i.due,d.slot,d.cents,d.expires,d.service,d.lose_ack
            FROM inbox i JOIN deposits d USING(pid)
@@ -91,13 +97,19 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None):
         start = now()
         if finite is not None:
             hook("admitted", pid, delivery=delivery, attempt=n, start=start)
+        stamp("service")
         sleep(service / 1000)
+        stamp("served")
         try:
             with db.transaction():
                 db.execute("SET LOCAL lock_timeout='4ms'")
+                stamp("gate")
                 db.execute("SELECT * FROM availability")
+                stamp("available")
                 db.execute("SET LOCAL lock_timeout='2000ms'")
+                stamp("lock")
                 db.execute("SELECT slot FROM slots WHERE slot=%s FOR UPDATE", (slot,))
+                stamp("locked")
                 existing = db.execute(
                     "SELECT status FROM ledger WHERE pid=%s", (pid,)
                 ).fetchone()
@@ -129,6 +141,7 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None):
                         )
         except psycopg.errors.LockNotAvailable:
             action = "timeout"
+        stamp("decision")
         lost = action != "timeout" and lose_ack and n == 0
         again = action == "timeout" or lost
         due_next = None
@@ -147,6 +160,7 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None):
                     again = False
                 else:
                     due_next = now() + wait
+        stamp("scheduled")
         db.execute(
             """UPDATE inbox SET done=%s,tries=tries+1,due=coalesce(%s,due)
                        WHERE id=%s""",
@@ -164,6 +178,8 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None):
                 intended=action,
                 lost_ack=lost,
             )
+        stamp("commit")
+    stamp("committed")
     if action != "timeout":
         hook(
             "after",
@@ -189,7 +205,9 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None):
     )
 
 
-def send(db, provider, now, hook=normal):
+def send(db, provider, now, hook=normal, *, phases=None):
+    if phases is not None:
+        phases["request"] = now()
     # Merchant locks cannot roll back a committed transfer in the other database.
     with db.transaction():
         row = db.execute("""SELECT pid,cents FROM outbox WHERE NOT ack ORDER BY pid
@@ -213,9 +231,13 @@ def send(db, provider, now, hook=normal):
                 raise ValueError("Idempotency key reused with different amount")
             hook("provider_before", pid)
         hook("provider_after", pid)
+        if phases is not None:
+            phases["transferred"] = now()
         db.execute("UPDATE outbox SET ack=true WHERE pid=%s", (pid,))
         hook("ack_before", pid)
     hook("ack_after", pid)
+    if phases is not None:
+        phases["acknowledged"] = now()
     return dict(
         pid=pid,
         action="settled" if inserted else "deduplicated",
