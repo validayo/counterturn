@@ -217,6 +217,7 @@ def audit(trace, state, events):
     received = [0] * 3
     statuses = ["pending"] * len(jobs)
     held = {}
+    reserved = [0] * 3
     admissions = {}
     delivered = set()
     receipts = 0
@@ -255,6 +256,7 @@ def audit(trace, state, events):
             if a == "reserved":
                 held[i] = v
                 for k, n in enumerate(v):
+                    reserved[k] += n
                     free[k] -= n
         elif a in ("expired", "cancelled", "fulfilled", "partial"):
             if a in ("fulfilled", "partial") and i in delivered:
@@ -262,7 +264,8 @@ def audit(trace, state, events):
             if held.get(i) != v or i not in held:
                 errors.add("unreserved_effect")
             else:
-                held.pop(i)
+                for k, n in enumerate(held.pop(i)):
+                    reserved[k] -= n
                 deadline = admissions[i]["deadline"]
                 cancel = jobs[i]["cancel"]
                 if a in ("expired", "cancelled"):
@@ -293,14 +296,13 @@ def audit(trace, state, events):
         if e["free"] != free or e["shipped"] != shipped:
             errors.add("journal_balance")
         if any(
-            free[k] + shipped[k] + sum(v[k] for v in held.values())
-            != trace["initial"][k] + received[k]
+            free[k] + shipped[k] + reserved[k] != trace["initial"][k] + received[k]
             for k in range(3)
         ):
             errors.add("conservation")
     if receipts != 1 or state["received"] != received:
         errors.add("missing_receipt")
-    if held:
+    if held or any(reserved):
         errors.add("reservation_leak")
     if len(admissions) != len(jobs) or len(state["orders"]) != len(jobs):
         errors.add("silent_loss")
