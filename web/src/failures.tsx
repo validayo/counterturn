@@ -18,7 +18,7 @@ type Artifact = {
   events: RecordEvent[];
   ledger: [number, number, string][];
   metrics: { missing: number[]; violations: [string, number][] };
-  policy: { workers: number; backoff: number };
+  policy: { retries: number; workers: number; backoff: number };
 };
 type Pair = {
   before: Artifact;
@@ -128,6 +128,10 @@ function CaseView({
       .filter(([p]) => !retry || p === target)
       .map(([p, , v]) => pid(p) + " " + v)
       .join(" · ") || "No disposition";
+  const rightCurrent =
+    !playing && right != null && after.events[right].t === time
+      ? after.events[right]
+      : fixed.findLast((e) => e.t <= time);
   function pick(e: RecordEvent) {
     H(null);
     F(e.i);
@@ -151,7 +155,8 @@ function CaseView({
                 ms. The payment ends without a disposition. This is a progress
                 failure. The safety audit finds{" "}
                 {before.metrics.violations.length} violations. Spacing retries
-                moves the write beyond recovery.
+                moves this write beyond recovery. A longer outage could exhaust
+                both schedules.
               </>
             ) : (
               <>
@@ -201,6 +206,16 @@ function CaseView({
                     ? "Guarded commit"
                     : "Stale read"}
               </h2>
+              <Sequence
+                events={es}
+                retry={retry}
+                current={i ? rightCurrent : current}
+                pair={pair}
+                time={time}
+                end={end}
+                artifact={a}
+                select={(e) => (i ? (F(null), H(e.i), seek(e.t)) : pick(e))}
+              />
               <p>Final · {outcome(a)}</p>
               {es.map((e) => {
                 const hit = i
@@ -262,6 +277,129 @@ function CaseView({
             </section>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function Sequence({
+  events,
+  retry,
+  current,
+  pair,
+  time,
+  end,
+  artifact,
+  select,
+}: {
+  events: RecordEvent[];
+  retry: boolean;
+  current?: RecordEvent;
+  pair: Pair;
+  time: number;
+  end: number;
+  artifact: Artifact;
+  select: (e: RecordEvent) => void;
+}) {
+  const ids = [...new Set(events.map((e) => e.pid))];
+  const past = events.filter((e) => e.i <= (current?.i ?? -1));
+  const writes = past.filter((e) => e.kind === "commit" && e.effect !== "noop");
+  const conflict = writes.filter((e) => e.effect === "confirm").length > 1;
+  const attempts = past.filter((e) => e.kind === "retry");
+  const [lo, hi] = pair.trace.outage;
+  const pct = (n: number) => (100 * n) / end + "%";
+  const row = (id: number) =>
+    events.filter(
+      (e) => e.pid === id && ["commit", "timeout", "read"].includes(e.kind),
+    );
+  const duplicates = events.some((e) => e.kind === "duplicate");
+  return (
+    <div className="sequence">
+      <div className="seqHead">
+        <code>
+          {retry
+            ? "Outage " + lo + "–" + hi + " ms"
+            : "Shared checkpoint " + pair.fork + " ms"}
+        </code>
+        <strong className={conflict ? "red" : "mint"}>
+          {conflict
+            ? "Exclusivity failed at " + writes[1].t + " ms"
+            : retry
+              ? "Retries used " +
+                attempts.length +
+                " / " +
+                artifact.policy.retries * (duplicates ? 2 : 1)
+              : "Exclusive so far"}
+        </strong>
+      </div>
+      <div className="seqPlot">
+        {retry ? (
+          <i
+            className="window"
+            style={{ left: pct(lo), width: pct(hi - lo) }}
+          />
+        ) : (
+          <i className="forkline" style={{ left: pct(pair.fork) }} />
+        )}
+        <i className="playline" style={{ left: pct(time) }} />
+        {ids.map((id) => (
+          <div
+            className="seqLane"
+            key={id}
+            style={{ height: duplicates ? 76 : 47 }}
+          >
+            <b>{pid(id)}</b>
+            {row(id).map((e, j, list) => {
+              const parent = events.find((q) => q.i === e.parent);
+              const same = list.filter((v) => v.t === e.t && v.i < e.i).length;
+              return (
+                <span key={e.i}>
+                  {parent && e.kind !== "read" && (
+                    <i
+                      style={{
+                        left: pct(parent.t),
+                        width: pct(e.t - parent.t),
+                        top: same ? 52 : 21,
+                      }}
+                    />
+                  )}
+                  <button
+                    title={"#" + e.i + " · " + describe(e) + " · " + stamp(e.t)}
+                    aria-label={"Inspect event " + e.i + " at " + e.t + " ms"}
+                    aria-pressed={e === current}
+                    className={
+                      (e.kind === "timeout" || (e === writes[1] && conflict)
+                        ? "red"
+                        : e.kind === "read"
+                          ? "blue"
+                          : "mint") + (past.includes(e) ? "" : " ahead")
+                    }
+                    onClick={() => select(e)}
+                    style={{ left: pct(e.t), top: same ? 37 : 6 }}
+                  >
+                    {e.kind === "read"
+                      ? "R"
+                      : e.kind === "timeout"
+                        ? "×"
+                        : e.effect === "refund"
+                          ? "↩"
+                          : "W"}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <small>
+        R read · W write · {retry ? "× timeout" : "↩ refund"} · {stamp(time)}
+      </small>
+      <div className="ledgerNow">
+        Ledger now ·{" "}
+        {writes.map((e) => pid(e.pid) + " " + e.effect).join(" / ") ||
+          (current === events.at(-1)
+            ? "Missing disposition"
+            : "No disposition yet")}
       </div>
     </div>
   );

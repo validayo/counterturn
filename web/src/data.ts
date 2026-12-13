@@ -48,6 +48,7 @@ export type Job = {
   service: number;
 };
 export type Trace = {
+  failure_start?: number;
   seed: number;
   rule: Rule;
   jobs: Job[];
@@ -81,6 +82,7 @@ export type Run = {
   events: Span[];
   pressure: [number, number][];
   state: {
+    exhausted?: [number, number, number, number][];
     accepted: [number, number][];
     ledger: [number, number, "confirm" | "refund", number, number][];
     outbox: [number, number, boolean][];
@@ -269,6 +271,7 @@ function validateRun(r: Run, b: Branch, mode: Mode, jobs: Map<number, Job>) {
         num(e.end) &&
         e.end >= Math.max(last, e.start) &&
         e.end <= m.elapsed &&
+        (e.intended == null || typeof e.intended === "string") &&
         typeof e.action === "string" &&
         Object.hasOwn(actions, e.action),
       "event",
@@ -532,4 +535,78 @@ export function divergence(a: Run, b: Run) {
   const start = first("start"),
     end = first("end");
   return !start || (end && end.at <= start.at) ? end : start;
+}
+
+// Align attempts by input identity. Completion order and worker identity are
+// both scheduler-dependent. A reconnect may repeat the same attempt number.
+export function differences(a: Run, b: Run) {
+  function index(r: Run) {
+    const counts = new Map<string, number>(),
+      events = new Map<string, Span>();
+    for (const e of r.events) {
+      const key =
+        pid(e.pid) +
+        (e.worker === "provider"
+          ? " · settlement"
+          : " · D" + e.delivery + " · attempt " + ((e.attempt ?? 0) + 1));
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      events.set(key + (n > 1 ? " · repeat " + n : ""), e);
+    }
+    return events;
+  }
+  const x = index(a),
+    y = index(b);
+  const pairs = [...new Set([...x.keys(), ...y.keys()])].map((key) => ({
+    key,
+    l: x.get(key),
+    r: y.get(key),
+  }));
+  const timings = pairs.flatMap(({ key, l, r }) =>
+    !l || !r
+      ? []
+      : (["start", "end"] as const).flatMap((field) =>
+          l[field] === r[field]
+            ? []
+            : [
+                {
+                  key,
+                  l: l[field],
+                  r: r[field],
+                  field,
+                  at: Math.min(l[field], r[field]),
+                },
+              ],
+        ),
+  );
+  const describe = (e?: Span) => {
+    if (!e) return "Unmatched";
+    const wait =
+      e.next_due == null
+        ? ""
+        : a.clock === "virtual_ms"
+          ? " · retry +" + stamp(Math.max(0, e.next_due - e.end))
+          : " · retry";
+    return (
+      actions[e.action] +
+      (e.action === "disconnect_after" && e.intended
+        ? " · " + e.intended
+        : "") +
+      (e.lost_ack ? " · ACK lost" : "") +
+      wait
+    );
+  };
+  const behavior = pairs
+    .filter(({ l, r }) => describe(l) !== describe(r))
+    .map(({ l, r, key }) => ({
+      key,
+      l: describe(l),
+      r: describe(r),
+      at: Math.min(l?.end ?? Infinity, r?.end ?? Infinity),
+    }));
+  return {
+    time: timings.sort((l, r) => l.at - r.at)[0],
+    behavior: behavior.sort((l, r) => l.at - r.at)[0],
+    unmatched: pairs.filter((p) => !p.l || !p.r).length,
+  };
 }

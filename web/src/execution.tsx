@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, useRef, useLayoutEffect, useMemo } from "react";
 import {
   Boxes,
   Database,
@@ -18,9 +18,7 @@ import {
   pid,
   snapshot,
   status,
-  type Branch,
   type Trace,
-  type Mode,
   type Span,
   type Run,
 } from "./data";
@@ -44,6 +42,11 @@ const lanes = (n: number): Span["worker"][] => [
   "provider",
 ];
 type GraphProps = {
+  zoom?: number;
+  filter?: number;
+  marks?: number[];
+  start?: number;
+  scope?: string;
   r: Run;
   n: number;
   t: number;
@@ -51,6 +54,8 @@ type GraphProps = {
   pick: (e: Span) => void;
 };
 function Network({
+  start = 0,
+  scope,
   r,
   n,
   t,
@@ -66,7 +71,7 @@ function Network({
   const size = Math.max(300, n * 68 + 28),
     y = size / 2;
   const at = (i: number) => y + (i - (n - 1) / 2) * 68;
-  const gate = t < r.release;
+  const gate = t >= start && t < r.release;
   function link(
     x: number,
     a: number,
@@ -179,7 +184,7 @@ function Network({
   return (
     <div className="map">
       <div className="compact">
-        <button onClick={() => inspect("Events")}>
+        <button onClick={() => inspect("Queue")}>
           <Layers />
           Queue · {s.waiting} waiting
         </button>
@@ -201,11 +206,11 @@ function Network({
             </button>
           ))}
         </div>
-        <button className="violet" onClick={() => inspect("Payments")}>
+        <button className="violet" onClick={() => inspect("Merchant")}>
           <Database />
           Ledger · {gate ? "Lock held" : s.ledger.length + " recorded"}
         </button>
-        <button className="blue" onClick={() => inspect("Payments")}>
+        <button className="blue" onClick={() => inspect("Provider")}>
           <Wallet />
           Provider · {s.paid.length} settled
         </button>
@@ -228,7 +233,8 @@ function Network({
           s.waiting + " waiting",
           "queue",
           Layers,
-          () => inspect("Events"),
+          () => inspect("Queue"),
+          scope === "Queue",
         )}
         {Array.from({ length: n }, (_, i) =>
           node(
@@ -246,7 +252,7 @@ function Network({
                 r.events.find((v) => v.worker === i);
               if (e) pick(e);
             },
-            selected?.worker === i,
+            scope === "Details" && selected?.worker === i,
           ),
         )}
         {node(
@@ -257,7 +263,8 @@ function Network({
           gate ? "Lock held" : s.ledger.length + " recorded",
           gate ? "locked" : "ledger",
           Database,
-          () => inspect("Payments"),
+          () => inspect("Merchant"),
+          scope === "Merchant",
         )}
         {node(
           788,
@@ -267,7 +274,8 @@ function Network({
           s.paid.length + " settled",
           "provider",
           Wallet,
-          () => inspect("Payments"),
+          () => inspect("Provider"),
+          scope === "Provider",
         )}
       </svg>
     </div>
@@ -275,18 +283,28 @@ function Network({
 }
 const Tracks = memo(
   function Tracks({
+    zoom = 1,
+    filter = -1,
+    marks = [],
+    start = 0,
     r,
     n,
     end,
     selected,
     pick,
   }: {
+    zoom?: number;
+    filter?: number;
+    marks?: number[];
+    start?: number;
     r: Run;
     n: number;
     end: number;
     selected?: Span;
     pick: (e: Span) => void;
   }) {
+    const [expanded, expand] = useState<Span["worker"] | null>(null);
+    const ticks = Math.ceil(5 * zoom);
     const pct = (v: number) => (v * 100) / end + "%";
     const path = r.pressure
       .map(
@@ -300,22 +318,38 @@ const Tracks = memo(
     return (
       <div className="tracks">
         <div className="ticks">
-          {Array.from({ length: 6 }, (_, i) => (
-            <span key={i} style={{ left: i * 20 + "%" }}>
-              {fmt((i * end) / 5, 0)}
+          {Array.from({ length: ticks + 1 }, (_, i) => (
+            <span key={i} style={{ left: (i * 100) / ticks + "%" }}>
+              {fmt(
+                (i * end) / ticks,
+                end / ticks < 1 ? 2 : end / ticks < 10 ? 1 : 0,
+              )}
             </span>
           ))}
         </div>
         <div
           className="release"
-          style={{ width: pct(Math.min(end, r.release)) }}
+          style={{
+            display: r.release <= start ? "none" : undefined,
+            left: pct(start),
+            width: pct(Math.min(end, r.release) - start),
+          }}
           title={"Lock released at " + stamp(r.release)}
         />
         {lanes(n).map((l) => (
-          <div className="lane" key={l}>
-            <span>{worker(l)}</span>
+          <div className={"lane" + (l === expanded ? " expanded" : "")} key={l}>
+            <span>
+              <button
+                className="expand"
+                aria-label={"Expand " + worker(l)}
+                aria-pressed={l === expanded}
+                onClick={() => expand(l === expanded ? null : l)}
+              >
+                {worker(l)} {l === expanded ? "−" : "+"}
+              </button>
+            </span>
             {r.events
-              .filter((e) => e.worker === l)
+              .filter((e) => e.worker === l && (filter < 0 || e.pid === filter))
               .map((e) => (
                 <button
                   key={e.id}
@@ -333,13 +367,20 @@ const Tracks = memo(
                     "Event " + e.id + " " + pid(e.pid) + " " + actions[e.action]
                   }
                   className={
-                    "bar " + tone(e) + (e === selected ? " selected" : "")
+                    "bar " +
+                    tone(e) +
+                    (e === selected
+                      ? " selected"
+                      : e.pid === selected?.pid
+                        ? " related"
+                        : "") +
+                    (marks.includes(e.id) ? " marked" : "")
                   }
                   tabIndex={-1}
                   style={{ left: pct(e.start), width: pct(e.end - e.start) }}
                   onClick={() => pick(e)}
                 >
-                  {(e.end - e.start) / end > 0.053 ? pid(e.pid) : ""}
+                  <span>{pid(e.pid)}</span>
                 </button>
               ))}
           </div>
@@ -366,9 +407,19 @@ const Tracks = memo(
     );
   },
   (a, b) =>
-    a.r === b.r && a.end === b.end && a.selected === b.selected && a.n === b.n,
+    a.zoom === b.zoom &&
+    a.filter === b.filter &&
+    a.marks === b.marks &&
+    a.r === b.r &&
+    a.end === b.end &&
+    a.selected === b.selected &&
+    a.n === b.n,
 );
 export function Timeline({
+  zoom = 1,
+  filter,
+  marks,
+  start,
   r,
   n,
   end,
@@ -378,8 +429,16 @@ export function Timeline({
   slider,
 }: { end: number; slider: React.ReactNode } & GraphProps) {
   return (
-    <div className="timeline">
-      <Tracks {...{ r, n, end, selected, pick }} />
+    <div
+      className="timeline"
+      style={
+        {
+          width: zoom > 1 ? "calc(" + zoom * 100 + "% - 138px)" : undefined,
+          "--grid": 100 / (5 * zoom) + "%",
+        } as React.CSSProperties
+      }
+    >
+      <Tracks {...{ r, n, end, selected, pick, zoom, filter, marks, start }} />
       <div className="needle" style={{ left: (100 * t) / end + "%" }} />
       {slider}
     </div>
@@ -387,6 +446,7 @@ export function Timeline({
 }
 
 function Inspector({
+  filter = -1,
   r,
   t,
   w,
@@ -409,7 +469,46 @@ function Inspector({
             ? "Scheduled"
             : "Pending";
   const [offset, O] = useState(0);
-  const list = tab === "Payments" ? w.jobs : r.events;
+  const events = useMemo(
+    () => r.events.filter((q) => filter < 0 || q.pid === filter),
+    [r, filter],
+  );
+  const jobs = w.jobs.filter((j) => filter < 0 || j.id === filter);
+  const list = tab === "Payments" ? jobs : events;
+  const scroll = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (tab !== "Events" && tab !== "Payments") return;
+    const i =
+      tab === "Events"
+        ? events.findIndex((q) => q === e)
+        : jobs.findIndex((q) => q.id === e?.pid);
+    O(i < 0 ? 0 : Math.floor(i / 100) * 100);
+  }, [e, tab, filter]);
+  useLayoutEffect(() => {
+    const area = scroll.current,
+      item = area?.querySelector<HTMLElement>(".row[aria-pressed=true]");
+    if (!item || !area) return;
+    const y =
+      item.getBoundingClientRect().top -
+      area.getBoundingClientRect().top +
+      area.scrollTop;
+    if (
+      y < area.scrollTop ||
+      y + item.offsetHeight > area.scrollTop + area.clientHeight
+    )
+      area.scrollTop = y - area.clientHeight / 2 + item.offsetHeight / 2;
+  }, [e, tab, offset, filter]);
+  const component = ["Queue", "Merchant", "Provider"].includes(tab);
+  const waiting = r.events.filter(
+    (q) =>
+      q.worker !== "provider" &&
+      q.start > t &&
+      Math.min(
+        q.start,
+        Math.max(q.due ?? 0, q.parent == null ? 0 : r.events[q.parent].end),
+      ) <= t,
+  );
+
   const start = Math.min(offset, Math.floor((list.length - 1) / 100) * 100);
   return (
     <aside>
@@ -433,230 +532,567 @@ function Inspector({
           </button>
         ))}
       </div>
-      {tab === "Details" ? (
-        <>
-          {e && p ? (
-            <>
-              <section>
-                <div className="eyebrow">
-                  Selected event <code>#{e.id}</code>
-                </div>
-                <h2 className={tone(e)}>
-                  <Activity />
-                  {actions[e.action]}
-                </h2>
-                <dl>
-                  <dt>Executor</dt>
-                  <dd>{worker(e.worker)}</dd>
-                  <dt>Started</dt>
-                  <dd>{stamp(e.start)}</dd>
-                  <dt>Completed</dt>
-                  <dd>{stamp(e.end)}</dd>
-                  <dt>Duration</dt>
-                  <dd>{stamp(e.end - e.start)}</dd>
-                  {e.attempt != null && (
-                    <>
-                      <dt>Attempt</dt>
-                      <dd>{e.attempt + 1}</dd>
-                    </>
-                  )}
-                  {e.next_due != null && (
-                    <>
-                      <dt>Retry due</dt>
-                      <dd>{stamp(e.next_due)}</dd>
-                    </>
-                  )}
-                  {e.lost_ack && (
-                    <>
-                      <dt>Acknowledgement</dt>
-                      <dd className="red">Lost</dd>
-                    </>
-                  )}
-                </dl>
-                {e.parent != null ? (
-                  <button
-                    className="jump"
-                    onClick={() => pick(r.events[e.parent!])}
-                  >
-                    <ArrowUpLeft />
-                    Parent #{e.parent} · {actions[r.events[e.parent].action]}
-                    <ChevronRight />
-                  </button>
-                ) : (
-                  <p>
-                    Root event ·{" "}
-                    {e.delivery != null
-                      ? "Delivery " + e.delivery
-                      : "No linked parent"}
-                  </p>
-                )}
-              </section>
-              <section>
-                <div className="eyebrow">
-                  Payment at cursor <code>{pid(p.id)}</code>
-                </div>
-                <dl>
-                  <dt>Reservation</dt>
-                  <dd>Slot {p.slot}</dd>
-                  <dt>Deposit</dt>
-                  <dd>{p.cents} ¢</dd>
-                  <dt>Disposition</dt>
-                  <dd>{state(p.id)}</dd>
-                </dl>
-                <div className="chain">
-                  {r.events
-                    .filter((q) => q.pid === p.id)
-                    .slice(0, 60)
-                    .map((q) => (
-                      <button
-                        title={actions[q.action]}
-                        className={tone(q)}
-                        key={q.id}
-                        aria-pressed={q === e}
-                        onClick={() => pick(q)}
-                      >
-                        #{q.id}
-                      </button>
-                    ))}
-                </div>
-              </section>
-            </>
-          ) : (
-            <section>
-              Step forward or select an event to inspect its history.
-            </section>
-          )}
+      <div className="inspectorContent" ref={scroll}>
+        {component ? (
           <section>
-            <div className="eyebrow">
-              Final audit{" "}
-              <span className={status(m) === "Passed" ? "mint" : "red"}>
-                {status(m)}
-              </span>
-            </div>
-            <dl>
-              <dt>Reconciled</dt>
-              <dd>
-                {m.reconciled} / {w.jobs.length}
-              </dd>
-              <dt>Invariant violations</dt>
-              <dd>{m.violations.length}</dd>
-              <dt>p95 latency</dt>
-              <dd>{stamp(m.p95)}</dd>
-            </dl>
-            {m.violations.map((v, i) => (
-              <p className="red" key={i}>
-                {v}
-              </p>
-            ))}
-            {m.unresolved.length > 0 && (
-              <p>Unresolved · {m.unresolved.map(pid).join(", ")}</p>
-            )}
-          </section>
-        </>
-      ) : (
-        <>
-          {list.length > 100 && (
-            <div className="tabs">
-              <button disabled={!start} onClick={() => O(start - 100)}>
-                Previous
-              </button>
-              <button
-                disabled={start + 100 >= list.length}
-                onClick={() => O(start + 100)}
-              >
-                Next
-              </button>
-            </div>
-          )}
-          {tab === "Events"
-            ? r.events.slice(start, start + 100).map((q) => (
-                <button
-                  key={q.id}
-                  className="row"
-                  aria-pressed={e === q}
-                  onClick={() => pick(q)}
-                >
-                  <code>#{q.id}</code>
-                  <span>
-                    {pid(q.pid)}
-                    <small className={tone(q)}>{actions[q.action]}</small>
-                  </span>
-                  <code>{stamp(q.end)}</code>
-                </button>
-              ))
-            : w.jobs.slice(start, start + 100).map((j) => {
-                const end = r.events.findLast((q) => q.pid === j.id);
-                return (
-                  <button
-                    key={j.id}
-                    className="row"
-                    title="Jump to last payment event"
-                    disabled={!end}
-                    onClick={() => end && pick(end)}
-                  >
-                    <code>{pid(j.id)}</code>
-                    <span>
-                      {state(j.id)}
-                      <small>Slot {j.slot}</small>
-                    </span>
-                    <code>{j.cents} ¢</code>
+            <h3>
+              {tab} · {stamp(t)}
+            </h3>
+            {tab === "Queue" ? (
+              <>
+                {waiting.map((q) => (
+                  <button className="row" key={q.id} onClick={() => pick(q)}>
+                    {pid(q.pid)} · Delivery {q.delivery} · Starts{" "}
+                    {stamp(q.start)}
                   </button>
-                );
-              })}
-        </>
-      )}
+                ))}
+                {!waiting.length && <p>No waiting deliveries at this time.</p>}
+              </>
+            ) : (
+              <>
+                {(tab === "Merchant" ? s.ledger : s.paid).map((row) => {
+                  const q = r.events.find(
+                    (v) =>
+                      v.pid === row[0] &&
+                      (tab === "Provider"
+                        ? v.worker === "provider"
+                        : v.worker !== "provider" &&
+                          (v.intended === "confirm" ||
+                            v.intended === "refund" ||
+                            v.action === "confirm" ||
+                            v.action === "refund") &&
+                          v.action !== "disconnect_before"),
+                  );
+                  return (
+                    <button
+                      key={row[0]}
+                      className="row"
+                      disabled={!q}
+                      onClick={() => q && pick(q)}
+                    >
+                      {pid(row[0])} · {row.length === 5 ? row[2] : "settled"} ·{" "}
+                      {stamp(row.length === 5 ? row[4] : row[2])}
+                    </button>
+                  );
+                })}
+                {!(tab === "Merchant" ? s.ledger : s.paid).length && (
+                  <p>No writes at this time.</p>
+                )}
+              </>
+            )}
+            <p>Select a row to inspect the corresponding completion.</p>
+          </section>
+        ) : tab === "Details" ? (
+          <>
+            {e && p ? (
+              <>
+                <section>
+                  <div className="eyebrow">
+                    Selected event <code>#{e.id}</code>
+                  </div>
+                  <h2 className={e.lost_ack ? "amber" : tone(e)}>
+                    <Activity />
+                    {actions[e.action]}
+                    {e.lost_ack ? " · ACK lost" : ""}
+                  </h2>
+                  <dl>
+                    <dt>Executor</dt>
+                    <dd>{worker(e.worker)}</dd>
+                    <dt>Started</dt>
+                    <dd>{stamp(e.start)}</dd>
+                    <dt>Completed</dt>
+                    <dd>{stamp(e.end)}</dd>
+                    <dt>Duration</dt>
+                    <dd>{stamp(e.end - e.start)}</dd>
+                    {e.attempt != null && (
+                      <>
+                        <dt>Attempt</dt>
+                        <dd>{e.attempt + 1}</dd>
+                      </>
+                    )}
+                    {e.next_due != null && (
+                      <>
+                        <dt>Retry due</dt>
+                        <dd>{stamp(e.next_due)}</dd>
+                      </>
+                    )}
+                    {e.lost_ack && (
+                      <>
+                        <dt>Acknowledgement</dt>
+                        <dd className="red">Lost</dd>
+                      </>
+                    )}
+                  </dl>
+                  {e.parent != null ? (
+                    <button
+                      className="jump"
+                      onClick={() => pick(r.events[e.parent!])}
+                    >
+                      <ArrowUpLeft />
+                      Parent #{e.parent} · {actions[r.events[e.parent].action]}
+                      <ChevronRight />
+                    </button>
+                  ) : (
+                    <p>
+                      Root event ·{" "}
+                      {e.delivery != null
+                        ? "Delivery " + e.delivery
+                        : "No linked parent"}
+                    </p>
+                  )}
+                </section>
+                <section>
+                  <div className="eyebrow">
+                    At {stamp(t)} <code>{pid(p.id)}</code>
+                  </div>
+                  <dl>
+                    <dt>Arrival</dt>
+                    <dd>{stamp(p.at)}</dd>
+                    <dt>Reservation</dt>
+                    <dd>Slot {p.slot}</dd>
+                    <dt>Deposit</dt>
+                    <dd>{p.cents} ¢</dd>
+                    <dt>Disposition</dt>
+                    <dd>{state(p.id)}</dd>
+                  </dl>
+                  <div className="chain">
+                    {r.events
+                      .filter((q) => q.pid === p.id)
+                      .slice(0, 60)
+                      .map((q) => (
+                        <button
+                          title={actions[q.action] + " · " + stamp(q.end)}
+                          className={tone(q)}
+                          key={q.id}
+                          aria-pressed={q === e}
+                          onClick={() => pick(q)}
+                        >
+                          #{q.id} {actions[q.action]}
+                        </button>
+                      ))}
+                  </div>
+                </section>
+              </>
+            ) : (
+              <section>
+                Start playback, drag the time ruler or choose an event. Use
+                Guide to follow recorded failures and refunds.
+              </section>
+            )}
+            <section className="finalAudit">
+              <details open={t >= m.elapsed || status(m) !== "Passed"}>
+                <summary>
+                  Final audit · {stamp(m.elapsed)}{" "}
+                  <span className={status(m) === "Passed" ? "mint" : "red"}>
+                    {status(m)}
+                  </span>
+                </summary>
+                <dl>
+                  <dt>Reconciled</dt>
+                  <dd>
+                    {m.reconciled} / {w.jobs.length}
+                  </dd>
+                  <dt>Invariant violations</dt>
+                  <dd>{m.violations.length}</dd>
+                  <dt>p95 latency</dt>
+                  <dd>{stamp(m.p95)}</dd>
+                </dl>
+                {m.violations.map((v, i) => (
+                  <p className="red" key={i}>
+                    {v}
+                  </p>
+                ))}
+                {m.unresolved.length > 0 && (
+                  <p>Unresolved · {m.unresolved.map(pid).join(", ")}</p>
+                )}
+              </details>
+            </section>
+          </>
+        ) : (
+          <>
+            {list.length > 100 && (
+              <div className="tabs">
+                <button disabled={!start} onClick={() => O(start - 100)}>
+                  Previous
+                </button>
+                <button
+                  disabled={start + 100 >= list.length}
+                  onClick={() => O(start + 100)}
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            {tab === "Events"
+              ? events.slice(start, start + 100).map((q) => (
+                  <button
+                    key={q.id}
+                    className="row"
+                    aria-pressed={e === q}
+                    onClick={() => pick(q)}
+                  >
+                    <code>#{q.id}</code>
+                    <span>
+                      {pid(q.pid)}
+                      <small className={tone(q)}>{actions[q.action]}</small>
+                    </span>
+                    <code>{stamp(q.end)}</code>
+                  </button>
+                ))
+              : jobs.slice(start, start + 100).map((j) => {
+                  const end = r.events.findLast((q) => q.pid === j.id);
+                  return (
+                    <button
+                      key={j.id}
+                      className="row"
+                      title="Jump to last payment event"
+                      aria-pressed={j.id === e?.pid}
+                      disabled={!end}
+                      onClick={() => end && pick(end)}
+                    >
+                      <code>{pid(j.id)}</code>
+                      <span>
+                        {state(j.id)}
+                        <small>Slot {j.slot}</small>
+                      </span>
+                      <code>{j.cents} ¢</code>
+                    </button>
+                  );
+                })}
+          </>
+        )}
+      </div>
     </aside>
   );
 }
-export function Execution({
-  b,
+function PlaybackTools({
+  r,
   w,
-  mode,
+  selected,
+  t,
+  seek,
+  pick,
+  zoom,
+  Z,
+  filter,
+  F,
+  marks,
+  M,
+  plot,
+  guide,
+  guideStep,
+  finished,
+  checkpoint,
+  playing,
+}: {
+  r: Run;
+  w: Trace;
+  selected?: Span;
+  t: number;
+  seek: (t: number) => void;
+  pick: (e: Span) => void;
+  zoom: number;
+  Z: (z: number) => void;
+  filter: number;
+  F: (n: number) => void;
+  marks: number[];
+  M: (m: number[]) => void;
+  plot: React.RefObject<HTMLDivElement | null>;
+  guide: () => void;
+  guideStep: number;
+  finished: boolean;
+  checkpoint?: (at: number) => void;
+  playing: boolean;
+}) {
+  const step = (amount: number) =>
+    plot.current?.scrollBy({ left: amount * plot.current.clientWidth * 0.55 });
+  const bound = r.events.findLast((e) => e.worker !== "provider" && e.end <= t);
+  const focus = () => {
+    if (!selected) return;
+    Z(
+      Math.min(
+        128,
+        Math.max(
+          1,
+          r.metrics.elapsed /
+            Math.max(0.001, selected.end - selected.start) /
+            4,
+        ),
+      ),
+    );
+    pick(selected);
+  };
+  return (
+    <div className="playtools">
+      <div className="zoom">
+        <button
+          title="Zoom out"
+          aria-label="Zoom out"
+          disabled={zoom <= 1}
+          onClick={() => Z(Math.max(1, zoom / 2))}
+        >
+          −
+        </button>
+        <button
+          title="Fit execution"
+          aria-label="Fit execution"
+          onClick={() => Z(1)}
+        >
+          {zoom === 1 ? "Fit" : fmt(zoom, 1) + "×"}
+        </button>
+        <button
+          title="Zoom in"
+          aria-label="Zoom in"
+          disabled={zoom >= 128}
+          onClick={() => Z(Math.min(128, zoom * 2))}
+        >
+          +
+        </button>
+        <button disabled={!selected} onClick={focus} title="Fit selected event">
+          Focus
+        </button>
+        {zoom > 1 && (
+          <>
+            <button aria-label="Pan left" onClick={() => step(-1)}>
+              ←
+            </button>
+            <button aria-label="Pan right" onClick={() => step(1)}>
+              →
+            </button>
+          </>
+        )}
+      </div>
+      <select
+        aria-label="Filter payment"
+        value={filter}
+        onChange={(e) => F(+e.target.value)}
+      >
+        <option value={-1}>All payments</option>
+        {w.jobs.map((j) => (
+          <option key={j.id} value={j.id}>
+            {pid(j.id)}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label="Select event"
+        value={selected?.id ?? -1}
+        onChange={(e) => pick(r.events[+e.target.value])}
+      >
+        <option disabled value={-1}>
+          Event list
+        </option>
+        {r.events
+          .filter((v) => filter < 0 || v.pid === filter)
+          .map((v) => (
+            <option value={v.id} key={v.id}>
+              #{v.id} · {pid(v.pid)} · {actions[v.action]} · {stamp(v.end)}
+            </option>
+          ))}
+      </select>
+      <button
+        aria-label="Bookmark event"
+        disabled={!selected}
+        aria-pressed={!!selected && marks.includes(selected.id)}
+        title="Toggle bookmark"
+        onClick={() => {
+          if (selected)
+            M(
+              marks.includes(selected.id)
+                ? marks.filter((v) => v !== selected.id)
+                : [...marks, selected.id],
+            );
+        }}
+      >
+        {" "}
+        {selected && marks.includes(selected.id) ? "★" : "☆"}
+      </button>
+      {marks.length > 0 && (
+        <select
+          aria-label="Bookmarks"
+          value=""
+          onChange={(e) => pick(r.events[+e.target.value])}
+        >
+          <option value="" disabled>
+            Saved ({marks.length})
+          </option>
+          {marks.map((id) => (
+            <option key={id} value={id}>
+              #{id} · {pid(r.events[id].pid)}
+            </option>
+          ))}
+        </select>
+      )}
+      <span className="grow" />
+      {checkpoint && (
+        <button
+          className="solid"
+          title="Freeze after the latest completed worker batch"
+          disabled={!bound || playing}
+          onClick={() => {
+            if (bound) {
+              seek(bound.end);
+              checkpoint(bound.end);
+            }
+          }}
+        >
+          Checkpoint{bound ? " · " + stamp(bound.end) : ""}
+        </button>
+      )}
+      <button onClick={guide}>
+        {finished ? "Finish" : guideStep ? "Next clue" : "Guide"}
+      </button>
+    </div>
+  );
+}
+export function Execution({
+  r,
+  n,
+  w,
   panel,
   open,
+  initial = 0,
+  checkpoint,
+  scopeId,
 }: {
-  b: Branch;
+  r: Run;
+  n: number;
   w: Trace;
-  mode: Mode;
   panel: boolean;
   open: () => void;
+  initial?: number;
+  checkpoint?: (t: number) => void;
+  scopeId: string;
 }) {
-  const r = b.executions[mode],
-    n = b.workers,
-    end = r.metrics.elapsed;
+  const end = r.metrics.elapsed;
   const [tab, set] = useState("Details"),
     [index, J] = useState<number | null>(null);
-  const initial =
-    r.events.find(
-      (e) => e.parent != null && e.end >= end * 0.57 && e.end < end * 0.8,
-    )?.end ?? end * 0.6;
-  function move(d: number) {
-    const i =
-      d > 0
-        ? (selected?.id ?? -1) + 1
-        : selected && selected.end < time
-          ? selected.id
-          : (selected?.id ?? 0) - 1;
-    J(i >= 0 && i < r.events.length ? i : null);
-    return r.events[i]?.end ?? (d < 0 ? 0 : end);
+  const [filter, F] = useState(-1),
+    [zoom, Z] = useState(1),
+    [guideStep, G] = useState(0);
+  const plot = useRef<HTMLDivElement>(null);
+  const markKey = "counterturn:bookmarks:" + scopeId;
+  const [marks, save] = useState<number[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(markKey) ?? "[]");
+      return raw.filter((v: number) => Number.isInteger(v) && r.events[v]);
+    } catch {
+      return [];
+    }
+  });
+  function M(ids: number[]) {
+    save(ids);
+    try {
+      localStorage.setItem(markKey, JSON.stringify(ids));
+    } catch {
+      /* Retain in memory. */
+    }
+  }
+  const events = useMemo(
+    () => (filter < 0 ? r.events : r.events.filter((q) => q.pid === filter)),
+    [r, filter],
+  );
+  function move(d: number): number {
+    const pos = selected ? events.indexOf(selected) : -1;
+    const q =
+      events[d > 0 ? pos + 1 : selected && selected.end < time ? pos : pos - 1];
+    J(q?.id ?? null);
+    return q?.end ?? (d < 0 ? 0 : end);
   }
   const { time, transport, slider, seek, playing } = usePlayer(
     end,
     initial,
     move,
   );
-  const selected =
-    !playing && index != null && r.events[index].end === time
+  const selected: Span | undefined =
+    !playing &&
+    index != null &&
+    events.includes(r.events[index]) &&
+    r.events[index].end === time
       ? r.events[index]
-      : r.events.findLast((e) => e.end <= time);
+      : events.findLast((e) => e.end <= time);
   function pick(e: Span) {
     open();
+    F((v) => (v === -1 || v === e.pid ? v : -1));
     J(e.id);
     seek(e.end);
     set("Details");
   }
-  const props = { r, n, t: time, selected, pick };
+  function filterTo(v: number) {
+    F(v);
+    set("Events");
+    open();
+    if (v >= 0) {
+      const first = r.events.find((e) => e.pid === v);
+      if (first) {
+        seek(first.end);
+        J(first.id);
+      }
+    }
+  }
+  const intro = [
+    [
+      r.events[0],
+      "Follow the first worker completion. The inspector describes this event and the payment at the cursor.",
+    ],
+    [
+      r.events.find((e) => e.action === "timeout"),
+      "A worker timed out. Check the retry due time, then follow this delivery in the event chain.",
+    ],
+    [
+      r.events.find((e) => e.lost_ack),
+      "The worker lost an acknowledgement. Inspect the recorded disposition before inferring a second write.",
+    ],
+    [
+      r.events.find((e) => e.worker === "provider" && e.parent != null),
+      "The provider settled a refund. Select Parent to inspect the merchant disposition.",
+    ],
+  ] as const;
+  const clues = intro.filter((q) => q[0]);
+  function guide() {
+    const clue = clues[guideStep];
+    if (clue) {
+      pick(clue[0]!);
+      G(guideStep + 1);
+    } else G(0);
+  }
+  const start = w.failure_start ?? 0;
+  const props = {
+    r,
+    n,
+    t: time,
+    selected,
+    pick,
+    filter,
+    marks,
+    zoom,
+    start,
+    scope: tab,
+  };
   const s = snapshot(r, time);
+  useLayoutEffect(() => {
+    const host = plot.current,
+      track = host?.querySelector<HTMLElement>(".timeline");
+    if (!host || !track) return;
+    const cursor = track.offsetLeft + (track.clientWidth * time) / end;
+    if (zoom === 1) host.scrollLeft = 0;
+    else if (
+      !playing ||
+      cursor < host.scrollLeft + 65 ||
+      cursor > host.scrollLeft + host.clientWidth - 50
+    )
+      host.scrollLeft = cursor - host.clientWidth * 0.6;
+    const lane =
+      host.querySelector<HTMLElement>(".bar.selected")?.parentElement;
+    if (
+      lane &&
+      lane.offsetTop + track.offsetTop + lane.clientHeight >
+        host.scrollTop + host.clientHeight
+    )
+      host.scrollTop = lane.offsetTop - host.clientHeight / 2;
+    else if (lane && lane.offsetTop < host.scrollTop)
+      host.scrollTop = Math.max(0, lane.offsetTop - 34);
+  }, [selected, zoom, time, playing]);
   return (
     <div className={"workspace" + (panel ? "" : " wide")}>
       <div className="canvas">
@@ -670,8 +1106,17 @@ export function Execution({
           >
             Span progress
           </span>
-          <span className={time < r.release ? "amber" : "mint"}>
-            ● {time < r.release ? "Lock held" : "Lock released"}
+          <span
+            className={time >= start && time < r.release ? "amber" : "mint"}
+          >
+            ●{" "}
+            {r.release === 0
+              ? "No outage"
+              : time < start
+                ? "Before outage"
+                : time < r.release
+                  ? "Lock held"
+                  : "Lock released"}
           </span>
         </div>
         <Network
@@ -682,6 +1127,7 @@ export function Execution({
           }}
         />
         <div className="strip">
+          <strong>Now · {stamp(time)}</strong>
           {[
             ["Waiting", s.waiting],
             ["Confirmed", s.count],
@@ -699,7 +1145,35 @@ export function Execution({
           <span className="grow" />
           {transport}
         </div>
-        <div className="plot">
+        <PlaybackTools
+          {...{
+            r,
+            w,
+            selected,
+            t: time,
+            seek,
+            pick,
+            zoom,
+            Z,
+            filter,
+            F: filterTo,
+            marks,
+            M,
+            plot,
+            guide,
+            guideStep,
+            finished: guideStep === clues.length,
+            checkpoint,
+            playing,
+          }}
+        />
+        {guideStep > 0 && (
+          <div className="guide">
+            {guideStep} / {clues.length} · {clues[guideStep - 1][1]}
+            <button onClick={() => G(0)}>Close</button>
+          </div>
+        )}
+        <div ref={plot} className="plot">
           <Timeline {...props} end={end} slider={slider} />
         </div>
         <div className="legend">

@@ -6,6 +6,7 @@ import {
   keys,
   parseExperiment,
   divergence,
+  differences,
   snapshot,
   status,
   type Experiment,
@@ -96,4 +97,22 @@ test("large histories retain the final event and sample pressure by timestamp", 
     divergence(long, { ...long, events: long.events.slice(0, -1) })?.at,
     17999,
   );
+});
+
+test("separate scheduler variance from changed outcomes and unmatched attempts", () => {
+  const delayed = structuredClone(a);
+  for (const event of delayed.events) {
+    event.start += 1;
+    event.end += 1;
+    if (event.next_due != null) event.next_due += 1;
+  }
+  const drift = differences(a, delayed);
+  assert.ok(drift.time);
+  assert.equal(drift.behavior, undefined);
+  assert.equal(drift.unmatched, 0);
+  const first = delayed.events[0];
+  first.action = first.action === "noop" ? "timeout" : "noop";
+  assert.equal(differences(a, delayed).behavior?.at, a.events[0].end);
+  delayed.events.pop();
+  assert.equal(differences(a, delayed).unmatched, 1);
 });

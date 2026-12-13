@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import {
   GitFork,
   ArrowRight,
@@ -7,7 +7,8 @@ import {
   FlaskConical,
 } from "lucide-react";
 import {
-  divergence,
+  differences,
+  type Run,
   snapshot,
   actions,
   tag,
@@ -93,7 +94,7 @@ export function Compare({
         </div>
         <p>
           Choose a branch for B. Each replay starts from the same initial
-          checkpoint. In-flight forks are available in the Stage 1 cases only.
+          checkpoint. Use Design to branch a synthetic run.
         </p>
       </div>
       <div className="pair">
@@ -123,7 +124,12 @@ export function Compare({
             </section>
           ))}
         </div>
-        <Comparison key={b.id + alt.id} {...{ b, alt, mode }} />
+        <Comparison
+          key={b.id + alt.id}
+          a={b.executions[mode]}
+          z={alt.executions[mode]}
+          workers={[b.workers, alt.workers]}
+        />
         {[alt, b].some((v) => v.policy === "aware") && (
           <div className="note">{warning}</div>
         )}
@@ -131,24 +137,35 @@ export function Compare({
     </div>
   );
 }
-function Comparison({ b, alt, mode }: { b: Branch; alt: Branch; mode: Mode }) {
-  const a = b.executions[mode],
-    z = alt.executions[mode],
-    end = Math.max(a.metrics.elapsed, z.metrics.elapsed);
-  const f = divergence(a, z),
-    times = [...a.events, ...z.events].map((e) => e.end).sort((l, r) => l - r);
+export function Comparison({
+  a,
+  z,
+  workers,
+  start = 0,
+  at,
+}: {
+  a: Run;
+  z: Run;
+  workers: number[];
+  start?: number;
+  at?: number;
+}) {
+  const end = Math.max(a.metrics.elapsed, z.metrics.elapsed);
+  const {
+    time: timing,
+    behavior,
+    unmatched,
+  } = useMemo(() => differences(a, z), [a, z]);
+  const times = useMemo(
+    () => [...a.events, ...z.events].map((e) => e.end).sort((l, r) => l - r),
+    [a, z],
+  );
   const { time, slider, transport, seek } = usePlayer(
     end,
-    f?.at ?? 0,
+    at ?? timing?.at ?? 0,
     (d): number => nearest(times, time, d, end),
   );
-  const diff = (e?: Span) =>
-    e
-      ? pid(e.pid) +
-        (f?.kind === "Dispatch"
-          ? " started " + stamp(e.start)
-          : " " + actions[e.action] + " " + stamp(e.end))
-      : "No event";
+  const [expanded, expand] = useState(false);
   const metrics = [a.metrics, z.metrics];
   const affected = Array.from(
     new Set([
@@ -169,16 +186,67 @@ function Comparison({ b, alt, mode }: { b: Branch; alt: Branch; mode: Mode }) {
           <GitFork />
           Synchronized replay
         </span>
+        <button aria-pressed={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? "Side by side" : "Stack lanes"}
+        </button>
         {transport}
       </div>
-      <div className="duo plots">
+      <div className="decisionActions">
+        <button
+          className="difference"
+          disabled={!timing}
+          onClick={() => timing && seek(timing.at)}
+        >
+          <GitFork />
+          <span>
+            <strong>First timing difference</strong>
+            <small>
+              {timing
+                ? timing.key +
+                  " · " +
+                  timing.field +
+                  " " +
+                  fmt(timing.l, 3) +
+                  " / " +
+                  fmt(timing.r, 3) +
+                  " ms"
+                : "Matched times agree"}
+            </small>
+          </span>
+          <ArrowRight />
+        </button>
+        <button
+          className="behavior"
+          disabled={!behavior}
+          onClick={() => behavior && seek(behavior.at)}
+        >
+          <GitFork />
+          <span>
+            <strong>First behaviour change</strong>
+            <small>
+              {behavior
+                ? stamp(behavior.at) +
+                  " · " +
+                  behavior.key +
+                  " · " +
+                  behavior.l +
+                  " → " +
+                  behavior.r
+                : "No differing outcomes or retry decisions"}
+            </small>
+          </span>
+          <ArrowRight />
+        </button>
+      </div>
+      <div className={"duo plots" + (expanded ? " stacked" : "")}>
         {[a, z].map((r, i) => {
           const s = snapshot(r, time);
           return (
             <div key={i}>
               <Timeline
                 r={r}
-                n={(i ? alt : b).workers}
+                n={workers[i]}
+                start={start}
                 end={end}
                 t={time}
                 selected={r.events.findLast((e) => e.end <= time)}
@@ -193,22 +261,33 @@ function Comparison({ b, alt, mode }: { b: Branch; alt: Branch; mode: Mode }) {
           );
         })}
       </div>
-      <button
-        className="difference"
-        disabled={!f}
-        onClick={() => f && seek(f.at)}
-      >
-        <GitFork />
-        {f ? (
-          <>
-            <strong>First divergence · {stamp(f.at)}</strong>
-            {f.kind} · {diff(f.l)} vs {diff(f.r)}
-            <ArrowRight />
-          </>
-        ) : (
-          "Same dispatch and completion sequence"
-        )}
-      </button>
+      <div className="outcomes">
+        {metrics.map((m, i) => (
+          <div key={i}>
+            <b className={i ? "violet" : "mint"}>
+              {i ? "B" : "A"} · {status(m)}
+            </b>
+            <span>
+              {m.reconciled} reconciled · {m.unresolved.length} unresolved{" "}
+              {m.unresolved.map(pid).join(", ")}
+            </span>
+            <span>
+              {m.confirmed} confirmed · {m.settled} settled
+            </span>
+            <span>
+              {m.unresolved.length
+                ? "Incomplete recovery"
+                : [a, z][i].release === 0
+                  ? "No outage"
+                  : m.elapsed < [a, z][i].release
+                    ? "Finished before release"
+                    : stamp(m.recovery) + " recovery"}{" "}
+              · {fmt(m.amplification, 2)}× attempts · {fmt(100 * m.utilization)}
+              % busy
+            </span>
+          </div>
+        ))}
+      </div>
       <section className="scroll">
         <h3>Recovery and allocation</h3>
         <p>
@@ -229,77 +308,93 @@ function Comparison({ b, alt, mode }: { b: Branch; alt: Branch; mode: Mode }) {
                 .join(", ")
             : "Both runs have the same slot winners."}
         </p>
-        <table>
-          <thead>
-            <tr>
-              <th>Final outcome</th>
-              <th>A · Baseline</th>
-              <th>B · Alternative</th>
-              <th>Δ B − A</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(
-              [
-                "p95",
-                "throughput",
-                "recovery",
-                "attempts",
-                "amplification",
-                "utilization",
-                "confirmed",
-                "settled",
-                "reconciled",
-              ] as const
-            ).map((key, i) => {
-              const [l, r] = metrics.map((m) => m[key]),
-                mul = i === 5 ? 100 : 1,
-                d = [3, 6, 7, 8].includes(i) ? 0 : 2;
-              return (
-                <tr key={key}>
-                  <td>
-                    {
-                      [
-                        "p95 latency · ms",
-                        "Throughput · /s",
-                        "Recovery · ms",
-                        "Attempts",
-                        "Amplification · ×",
-                        "Utilization · %",
-                        "Confirmed",
-                        "Refunds settled",
-                        "Reconciled",
-                      ][i]
-                    }
-                  </td>
-                  {[l, r, l === null || r === null ? null : r - l].map(
-                    (v, k) => (
-                      <td key={k}>
-                        {k === 2 && v != null && v > 0 ? "+" : ""}
-                        {fmt(v === null ? null : v * mul, d)}
-                        {v != null && i === 5 && k === 2 ? " pp" : ""}
-                      </td>
-                    ),
-                  )}
-                </tr>
-              );
-            })}
-            <tr>
-              <td>Correctness & progress</td>
-              {metrics.map((m, i) => (
-                <td key={i} className={status(m) === "Passed" ? "mint" : "red"}>
-                  {status(m)}
-                </td>
-              ))}
-              <td>—</td>
-            </tr>
-          </tbody>
-        </table>
         <p>
-          First difference compares dispatch and completion records, including
-          exact timing. Wall-clock scheduling can vary independently of policy.
-          Lock release A / B · {stamp(a.release)} / {stamp(z.release)}.
+          Aligned by payment, delivery, attempt and repeat number. Settlement
+          uses payment ID. {unmatched} unmatched events.{" "}
+          {a.clock === "wall_ms"
+            ? "Independent scheduling can change order and prevent alignment. Timing alone cannot explain a winner."
+            : "Virtual retry decisions include their relative delay."}
         </p>
+        <details className="metricsTable">
+          <summary>Detailed metrics and deltas</summary>
+          <table>
+            <thead>
+              <tr>
+                <th>Final outcome</th>
+                <th>A · Baseline</th>
+                <th>B · Alternative</th>
+                <th>Δ B − A</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(
+                [
+                  "p95",
+                  "throughput",
+                  "recovery",
+                  "attempts",
+                  "amplification",
+                  "utilization",
+                  "confirmed",
+                  "settled",
+                  "reconciled",
+                ] as const
+              ).map((key, i) => {
+                const [l, r] = metrics.map((m, j) =>
+                    key === "recovery" &&
+                    ([a, z][j].release === 0 || m.elapsed < [a, z][j].release)
+                      ? null
+                      : m[key],
+                  ),
+                  mul = i === 5 ? 100 : 1,
+                  d = [3, 6, 7, 8].includes(i) ? 0 : 2;
+                return (
+                  <tr key={key}>
+                    <td>
+                      {
+                        [
+                          "p95 latency · ms",
+                          "Throughput · /s",
+                          "Elapsed after release · ms",
+                          "Attempts",
+                          "Amplification · ×",
+                          "Utilization · %",
+                          "Confirmed",
+                          "Refunds settled",
+                          "Reconciled",
+                        ][i]
+                      }
+                    </td>
+                    {[l, r, l === null || r === null ? null : r - l].map(
+                      (v, k) => (
+                        <td key={k}>
+                          {k === 2 && v != null && v > 0 ? "+" : ""}
+                          {fmt(v === null ? null : v * mul, d)}
+                          {v != null && i === 5 && k === 2 ? " pp" : ""}
+                        </td>
+                      ),
+                    )}
+                  </tr>
+                );
+              })}
+              <tr>
+                <td>Correctness & progress</td>
+                {metrics.map((m, i) => (
+                  <td
+                    key={i}
+                    className={status(m) === "Passed" ? "mint" : "red"}
+                  >
+                    {status(m)}
+                  </td>
+                ))}
+                <td>—</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            Lock release A / B · {stamp(a.release)} / {stamp(z.release)}.
+          </p>
+        </details>
       </section>
     </>
   );
@@ -334,6 +429,21 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
   const batch = rows.find((r) => r.id === sel)!.batch;
   const checks = batch.flatMap((q) => keys.map((k) => q.executions[k].metrics));
   const candidate = d.rankings.model[0];
+  const observed = d.rankings.observed[0];
+  const pool = bs.flatMap((b) => keys.map((k) => b.executions[k].metrics));
+  const unsafe = pool.filter((m) => m.violations.length).length;
+  const incomplete = pool.filter(
+    (m) => m.unresolved.length || m.p95 === null,
+  ).length;
+  const failures = (candidate ? d.reasons[candidate] : [])
+    .map((r) =>
+      r === "p95 error"
+        ? "Missing or >20% p95 error"
+        : r.startsWith("uncertain advantage")
+          ? "Uncertain advantage"
+          : r,
+    )
+    .filter((v, i, all) => all.indexOf(v) === i);
   const intervals = Object.entries(d.differences).filter(
     ([name]) => sel === candidate || name === sel,
   );
@@ -348,6 +458,38 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
             ? "Supported in sample · " + d.recommendation
             : "Recommendation withheld"}
         </span>
+      </div>
+      <div className="credibility">
+        <div>
+          <small>Nominal model · virtual</small>
+          <strong className="violet">
+            {candidate ?? "No eligible policy"}
+          </strong>
+          <span>
+            {candidate
+              ? "#1 → " + rank(d.rankings.observed, candidate) + " observed"
+              : ""}
+          </span>
+        </div>
+        <div>
+          <small>PostgreSQL · wall clock</small>
+          <strong className="mint">{observed ?? "No eligible policy"}</strong>
+          <span>
+            {observed ? rank(d.rankings.model, observed) + " model → #1" : ""}
+          </span>
+        </div>
+        <div>
+          <b>
+            Safety · {unsafe ? unsafe + " failing runs" : "Passed"}　 Progress ·{" "}
+            {incomplete ? incomplete + " incomplete" : "Passed"}
+          </b>
+          <p>
+            {failures.join(" · ") ||
+              (d.recommendation
+                ? "Supported within this sample only"
+                : "No eligible nominal leader")}
+          </p>
+        </div>
       </div>
       <div className="summary">
         {[
@@ -385,9 +527,10 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
               </select>
             </h2>
             <p>
-              Mean p95 per policy · Separate scales for virtual time and
-              observed wall time. Summary above uses the nominal model (
-              {errors.length} defined errors).
+              Fewer slot differences do not establish latency accuracy. Mean p95
+              per policy · Separate scales for virtual time and observed wall
+              time. Summary above uses the nominal model ({errors.length}{" "}
+              defined errors).
             </p>
             <div className="scroll">
               <table className="ranking">
