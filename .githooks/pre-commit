@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+python tools/check.py

@@ -1,0 +1,99 @@
+"""Scan actual index blobs including forced additions, without printing their contents."""
+
+import re
+import subprocess
+import sys
+
+
+def git(*args, data=None):
+    return subprocess.run(
+        ["git", *args], input=data, stdout=subprocess.PIPE, check=True
+    ).stdout
+
+
+denied = re.compile(
+    r"(?i)(^|/)(?:\.?(?:codex|claude|gemini|chatgpt|agents?|copilot|cursor)"
+    r"(?:[._-](?:handoff|notes?|prompt|session|memory|tasks?|plan|context|settings|transcript|instructions))?"
+    r"(?:\.[^/]*)?|\.local-notes|(?:private[-_])?(?:handoff|transcript|internal[-_]prompt|"
+    r"implementation[-_]plan|session[-_]export|conversation|agent[-_]memory)(?:[-_.].*)?|"
+    r"(?:credentials|service[-_]account|private[-_]key|access[-_]token|api[-_]key).*|\.env(?!\.example$).*)($|/)"
+)
+patterns = {
+    "key": r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[\w]{25,}|github_pat_[\w]{30,}|(?:sk|rk)_(?:live|test)_[\w]{12,}|sk-[\w-]{24,}|xox[baprs]-[\w-]{12,}",
+    "credential": r"""(?i)(?:password|secret|api[_-]?key|access[_-]?token)\s*['"]?\s*[:=]\s*['"][^'"\s]{6,}['"]|://[^/\s]+:[^/\s]+@""",
+    "local path": r"(?i)[a-z]:[\\/]+(?:users|documents and settings)[\\/]|/(?:Users|home)/[\w.-]+/",
+    "private URL": r"(?i)https?://(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|[^/\s]*\.(?:internal|local)\b|(?:chatgpt|claude)\.com/)",
+    "personal data": r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?i:\b(?:customer[_]email|billing[_]address|card[_]number|phone[_]number)\b)",
+    "conversation": r"(?im)^(?:\[?(?:system|assistant|developer|user)\]?: |# (?:private plan|agent handoff)|<\|im_start\|>)",
+}
+
+
+def inspect(name, blob):
+    if denied.search(name) or b"\0" in blob:
+        return ["private name or binary"]
+    text = blob.decode("utf-8")
+    return [label for label, pattern in patterns.items() if re.search(pattern, text)]
+
+
+REQUIRED = frozenset(
+    """.gitattributes .gitignore .githooks/pre-commit .githooks/pre-push .github/workflows/verify.yml lab/benchmark.py lab/model.py lab/reference.py lab/replay.py lab/sensitivity.py lab/test_lab.py tools/check.py tools/regression.py""".split()
+)
+
+
+def publishable(path):
+    return path in REQUIRED
+
+
+def check_tree(revision):
+    paths = (
+        git("ls-tree", "-r", "--name-only", "-z", revision).decode().split("\0")[:-1]
+    )
+    if set(paths) != REQUIRED:
+        sys.exit("Unreviewed file set in outgoing history")
+    for name in paths:
+        if not publishable(name) or inspect(name, git("show", f"{revision}:{name}")):
+            sys.exit("Blocked unsafe commit path: " + name)
+
+
+def outgoing():
+    for line in sys.stdin:
+        local, oid, remote, previous = line.split()
+        if set(oid) == {"0"}:
+            sys.exit("Ref deletion requires separate review")
+        args = [oid]
+        if set(previous) != {"0"}:
+            args.append("^" + previous)
+        for commit in git("rev-list", *args).decode().splitlines():
+            check_tree(commit)
+
+
+def main():
+    ignored = git("ls-files", "-ci", "--exclude-standard", "-z").split(b"\0")
+    problems = [(p.decode(), "tracked ignored file") for p in ignored if p]
+    entries = git("ls-files", "--stage", "-z").split(b"\0")[:-1]
+    tracked = set()
+    for entry in entries:
+        meta, path = entry.decode().split("\t", 1)
+        tracked.add(path)
+        if not publishable(path):
+            problems.append((path, "publication hold"))
+        mode, oid, stage = meta.split()
+        if mode not in ("100644", "100755") or stage != "0":
+            problems.append((path, "non-regular file or conflict"))
+            continue
+        for reason in inspect(path, git("cat-file", "blob", oid)):
+            problems.append((path, reason))
+    problems.extend(
+        (p, "missing required artifact") for p in sorted(REQUIRED - tracked)
+    )
+    print(f"Checked {len(entries)} indexed files. Findings: {len(problems)}")
+    for path, reason in problems:
+        print(path, reason)
+    if problems:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+    if "--outgoing" in sys.argv:
+        outgoing()
