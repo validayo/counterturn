@@ -1,4 +1,4 @@
-"""Loopback-only reader for built assets and the lab's versioned evidence files."""
+"""Loopback-only workbench for local evidence and bounded synthetic execution."""
 
 import argparse
 import json
@@ -7,6 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import shutil
+import sys
+from threading import BoundedSemaphore
+from scenario import LIMIT as RESPONSE_LIMIT
 import subprocess
 from urllib.parse import urlsplit
 
@@ -89,6 +92,55 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(6)
+
+    def do_POST(self):
+        if self.path != "/api/simulate":
+            return self.send_error(501)
+        host = self.headers.get("Host")
+        port = self.server.server_port
+        if (
+            host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
+            or self.headers.get("Origin") != f"http://{host}"
+        ):
+            return self.send_body(b"Forbidden", "text/plain", 403)
+        if self.headers.get_content_type() != "application/json" or self.headers.get(
+            "Transfer-Encoding"
+        ):
+            return self.send_body(b"Expected JSON", "text/plain", 415)
+        size = self.headers.get("Content-Length", "")
+        if (
+            len(self.headers.get_all("Content-Length", [])) != 1
+            or not re.fullmatch("[0-9]{1,5}", size)
+            or not 0 < int(size) <= 2048
+        ):
+            return self.send_body(b"Invalid request size", "text/plain", 413)
+        if not self.server.slots.acquire(blocking=False):
+            return self.send_body(b"Simulation busy", "text/plain", 429)
+        try:
+            body = self.rfile.read(int(size))
+            if len(body) != int(size):
+                return self.send_body(b"Incomplete request", "text/plain", 400)
+            result = subprocess.run(
+                [sys.executable, "-B", "-E", "-s", str(ROOT / "lab" / "scenario.py")],
+                input=body,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                cwd=ROOT,
+            )
+            if result.returncode or len(result.stdout) > RESPONSE_LIMIT:
+                return self.send_body(
+                    b"Invalid scenario or checkpoint", "text/plain", 400
+                )
+            return self.send_body(result.stdout, "application/json")
+        except (subprocess.TimeoutExpired, TimeoutError):
+            return self.send_body(b"Time limit exceeded", "text/plain", 408)
+        finally:
+            self.server.slots.release()
+
     def do_GET(self):
         port = self.server.server_port
         host = self.headers.get("Host")
@@ -127,6 +179,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def server(port):
     listener = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    listener.slots = BoundedSemaphore(2)
     listener.cases = json.dumps(investigations()).encode()
     return listener
 
