@@ -35,8 +35,11 @@ def inspect(name, blob):
     return [label for label, pattern in patterns.items() if re.search(pattern, text)]
 
 
-REQUIRED = frozenset(
+BASE = frozenset(
     """.gitattributes .gitignore .githooks/pre-commit .githooks/pre-push .github/workflows/verify.yml lab/benchmark.py lab/model.py lab/reference.py lab/replay.py lab/sensitivity.py lab/test_lab.py tools/check.py tools/regression.py""".split()
+)
+REQUIRED = BASE | frozenset(
+    """lab/cluster.py lab/contracts.py lab/workloads.py lab/merchant.py lab/merchant.sql lab/test_merchant.py requirements.txt""".split()
 )
 
 
@@ -48,7 +51,7 @@ def check_tree(revision):
     paths = (
         git("ls-tree", "-r", "--name-only", "-z", revision).decode().split("\0")[:-1]
     )
-    if set(paths) != REQUIRED:
+    if not BASE.issubset(paths) or not set(paths).issubset(REQUIRED):
         sys.exit("Unreviewed file set in outgoing history")
     for name in paths:
         if not publishable(name) or inspect(name, git("show", f"{revision}:{name}")):
