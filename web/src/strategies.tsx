@@ -266,7 +266,7 @@ export type Search = {
   bounds: string;
   rows: Candidate[];
   total: number;
-  phase: "Running" | "Complete" | "Cancelled" | "Stopped";
+  phase: "Running" | "Complete" | "Cancelled" | "Stopped" | "Cancelling";
   at: number;
   parent: string;
   label: string;
@@ -501,6 +501,17 @@ export function StrategyResults({
           {search.label} · {stamp(search.at)} · {search.checkpoint.slice(0, 10)}
         </span>
       </div>
+      {phase === "Cancelled" && (
+        <p role="status">
+          Worker stopped · Partial results retained. Start a new search to
+          evaluate the entire grid.
+        </p>
+      )}
+      {phase === "Stopped" && (
+        <p role="status">
+          Incomplete search · Only received results are available.
+        </p>
+      )}
       {rows.length > 0 && (
         <>
           <div className="axisLine">

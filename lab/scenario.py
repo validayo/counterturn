@@ -92,7 +92,7 @@ def freeze(source, at, parent=None, **decision):
     return snap, point
 
 
-def lineage(request, config, trace, source):
+def lineage(request, config, trace, source, *, batch=False):
     stock = source["schema"] == inventory.VERSION
     choose = inventory.choices if stock else choices
     validate = inventory.strategy if stock else strategy
@@ -104,6 +104,8 @@ def lineage(request, config, trace, source):
 
     searching = "grid" in request
     constraints = None
+    if batch and not searching:
+        raise ValueError("Expected grid")
     if searching:
         if not stock and "constraints" in request:
             request = request.copy()
@@ -123,18 +125,26 @@ def lineage(request, config, trace, source):
             or type(request["path"]) is not list
         ):
             raise ValueError("Grid index")
-        workers, *values = grid[index]
-        if stock:
-            change = dict(rule=values[0], expiry=values[1])
-        else:
-            change = dict(policy=values[0], delay=values[1], budget=values[2])
-        step = dict(
-            workers=workers,
-            parent=request["parent"],
-            at=request["at"],
-            checkpoint=request["checkpoint"],
-            change=change,
-        )
+        if batch and index != 0:
+            raise ValueError("Start at first candidate")
+        spec = request
+
+        def intervention(item):
+            workers, *values = item
+            change = (
+                dict(rule=values[0], expiry=values[1])
+                if stock
+                else dict(policy=values[0], delay=values[1], budget=values[2])
+            )
+            return dict(
+                workers=workers,
+                parent=spec["parent"],
+                at=spec["at"],
+                checkpoint=spec["checkpoint"],
+                change=change,
+            )
+
+        step = intervention(grid[index])
         request = dict(config=config, version=1, path=[*request["path"], step])
     fields(
         request,
@@ -149,6 +159,25 @@ def lineage(request, config, trace, source):
         base.update(domain="inventory", evidence="simulation")
     result = dict(base, run=execute(source))
     result["id"] = digest(result)
+
+    def apply(snapshot, point, step):
+        decision = dict(change=validate(step["change"]), workers=step["workers"])
+        alternative = dict(
+            base, point=point, step=step, run=execute(snapshot, **decision)
+        )
+        alternative["id"] = digest(alternative)
+        return alternative, decision
+
+    def candidates(snapshot, point, parent):
+        # Only the verified prefix and immutable grid live across pulls.
+        for item in grid:
+            row, _ = apply(snapshot, point, intervention(item))
+            yield (
+                inventory.summarize(row, parent)
+                if stock
+                else summarize(row, parent, config, constraints)
+            )
+
     decision = {}
     for depth, step in enumerate(path):
         fields(step, {"workers": (1, 8)}, {"parent", "at", "change", "checkpoint"})
@@ -159,10 +188,10 @@ def lineage(request, config, trace, source):
         )
         if step["checkpoint"] != point["id"]:
             raise ValueError("Stale checkpoint")
-        decision = dict(change=validate(step["change"]), workers=step["workers"])
         parent = result["run"]
-        result = dict(base, point=point, step=step, run=execute(source, **decision))
-        result["id"] = digest(result)
+        if batch and depth == len(path) - 1:
+            return len(grid), candidates(source, point, parent)
+        result, decision = apply(source, point, step)
     if searching:
         if stock:
             return inventory.summarize(result, parent)
@@ -175,7 +204,7 @@ def lineage(request, config, trace, source):
     return result
 
 
-def run(request):
+def run(request, *, batch=False):
     if type(request) is not dict or "config" not in request:
         raise ValueError("Unexpected request")
     if "version" not in request and set(request) not in (
@@ -184,12 +213,16 @@ def run(request):
         {"config", "at", "change", "checkpoint"},
     ):
         raise ValueError("Unexpected request")
+    if batch and ("grid" not in request or "version" not in request):
+        raise ValueError("Expected versioned grid")
     config = request["config"]
     if type(config) is dict and config.get("domain") == "inventory":
         trace = inventory.materialize(config)
         if set(request) == {"config"}:
             request = dict(request, path=[], version=1)
-        return lineage(request, config, trace, inventory.begin(trace, config))
+        return lineage(
+            request, config, trace, inventory.begin(trace, config), batch=batch
+        )
     trace = scenario(config)
     source = begin(
         trace,
@@ -200,7 +233,7 @@ def run(request):
         strategy=config["retry"],
     )
     if "version" in request:
-        return lineage(request, config, trace, source)
+        return lineage(request, config, trace, source, batch=batch)
     result = dict(workload=digest(trace), trace=trace)
     change = None
     if "at" in request:

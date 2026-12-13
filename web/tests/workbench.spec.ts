@@ -599,7 +599,14 @@ test("cancel a grid without starting another candidate", async ({
   release();
   await expect(p.locator(".progressLine")).toContainText("Cancelled · 1 of 18");
   await expect(button(p, "Start search")).toBeEnabled();
+  await expect(p.locator(".strategyBoard")).toContainText("Worker stopped");
+  await expect(p.locator(".strategyBoard")).toContainText("Partial frontier");
   expect(started).toBe(2);
+  await button(p, "Start search").click();
+  await expect(p.locator(".progressLine")).toContainText(
+    "Complete · 18 of 18",
+    { timeout: 15000 },
+  );
 });
 test("explore eligible and rejected alternatives across workspaces and themes", async ({
   page: p,

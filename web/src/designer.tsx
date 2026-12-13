@@ -230,7 +230,7 @@ function strategy(v: Decision) {
 async function simulate<T>(
   config: Config,
   more: object = {},
-  cancel?: AbortSignal,
+  path = "/api/simulate",
 ): Promise<T> {
   const {
     inventory,
@@ -257,12 +257,10 @@ async function simulate<T>(
         rule,
       }
     : config;
-  const res = await fetch("/api/simulate", {
+  const res = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    signal: cancel
-      ? AbortSignal.any([cancel, AbortSignal.timeout(8000)])
-      : AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000),
     body: JSON.stringify({ config: inputs, ...more }),
   });
   if (!res.ok) throw Error(await res.text());
@@ -577,6 +575,13 @@ export function useDesigner(
     const parent = selected.id;
     const controller = new AbortController();
     cancel.current = controller;
+    const stop = () =>
+      report((current) =>
+        current?.phase === "Running"
+          ? { ...current, phase: "Cancelling" }
+          : current,
+      );
+    controller.signal.addEventListener("abort", stop, { once: true });
     const job: Search = {
       bounds: space.constraints
         ? space.constraints.minimum +
@@ -597,23 +602,35 @@ export function useDesigner(
     pickTo("");
     void work(async () => {
       const rows: Candidate[] = [];
+      let key: string | undefined;
       try {
+        key = await simulate<string>(
+          c,
+          {
+            version: 1,
+            path: pathOf(owner),
+            grid: space.grid,
+            constraints: space.constraints,
+            index: 0,
+            at: p.at,
+            parent,
+            checkpoint: p.id,
+          },
+          "/api/search",
+        );
         for (let index = 0; index < job.total; index++) {
           controller.signal.throwIfAborted();
-          const res = await simulate<Candidate>(
-            c,
-            {
-              version: 1,
-              path: pathOf(owner),
-              grid: space.grid,
-              constraints: space.constraints,
-              index,
-              at: p.at,
-              parent,
-              checkpoint: p.id,
-            },
-            controller.signal,
-          );
+          const response = await fetch("/api/simulate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Search": key },
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(8000),
+            ]),
+            body: JSON.stringify(index),
+          });
+          if (!response.ok) throw Error(await response.text());
+          const res: Candidate = await response.json();
           controller.signal.throwIfAborted();
           if (
             res.workload !== root.workload ||
@@ -629,13 +646,33 @@ export function useDesigner(
           });
         }
       } catch (error) {
+        let confirmed = false;
+        if (key) {
+          try {
+            const response = await fetch("/api/cancel", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Search": key },
+              body: "{}",
+              signal: AbortSignal.timeout(6000),
+            });
+            confirmed = response.ok && (await response.json()) === true;
+          } catch {
+            confirmed = false;
+          }
+        }
         report({
           ...job,
           rows,
-          phase: controller.signal.aborted ? "Cancelled" : "Stopped",
+          phase:
+            controller.signal.aborted && confirmed ? "Cancelled" : "Stopped",
         });
-        if (!controller.signal.aborted) throw error;
+        if (!confirmed && key)
+          throw Error(
+            "Could not verify worker shutdown. The server enforces a five-second job limit.",
+          );
+        if (!controller.signal.aborted || !key) throw error;
       } finally {
+        controller.signal.removeEventListener("abort", stop);
         cancel.current = null;
       }
     });
@@ -1306,8 +1343,8 @@ export function useDesigner(
               <div className="axisLine">
                 {search?.phase === "Running" && (
                   <span>
-                    Cancellation stops new requests. One active computation may
-                    finish within five seconds.
+                    One isolated worker · 5 s limit · Cancel stops computation
+                    and keeps received rows.
                   </span>
                 )}
                 {search?.phase === "Running" && (
@@ -1316,6 +1353,9 @@ export function useDesigner(
                   </button>
                 )}
               </div>
+              {search?.phase === "Cancelling" && (
+                <p role="status">Stopping the active worker…</p>
+              )}
               {search && (
                 <StrategyResults
                   search={search}
