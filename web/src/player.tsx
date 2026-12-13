@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { Play, Pause, RotateCcw, StepBack, StepForward } from "lucide-react";
 import { stamp } from "./data";
+import { editing, useViewState, IconButton } from "./ui";
 export function usePlayer(
   end: number,
   initial: number,
   step: (d: number) => number,
 ) {
-  const [time, T] = useState(initial),
+  const [time, T] = useViewState("time", initial),
     [playing, P] = useState(false),
-    [rate, R] = useState(1);
+    [rate, R] = useViewState("speed", 1);
   function seek(t: number) {
     P(false);
     T(Math.min(end, Math.max(0, t)));
@@ -35,18 +36,12 @@ export function usePlayer(
   }, [time, end]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (editing(e)) return;
       if (
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        document.querySelector("dialog[open]") ||
-        (e.target as HTMLElement).matches("input,select,textarea")
-      )
-        return;
-      if (
-        e.key.toLowerCase() === "k" ||
+        (e.key.toLowerCase() === "k" &&
+          !document.querySelector("[data-shortcuts=off]")) ||
         (e.key === " " &&
-          !(e.target as HTMLElement).closest("button,[role=button]"))
+          !(e.target as HTMLElement).closest("button,[role=button],summary"))
       ) {
         e.preventDefault();
         if (!e.repeat) play();
@@ -61,23 +56,32 @@ export function usePlayer(
     return () => window.removeEventListener("keydown", key);
   });
   const transport = (
-    <div className="transport">
-      <button aria-label="Reset" title="Reset" onClick={() => seek(0)}>
+    <div className="transport" role="group" aria-label="Playback">
+      <span className="playstate">
+        {playing
+          ? "Playing"
+          : time >= end
+            ? "Complete"
+            : time === 0
+              ? "Ready"
+              : "Paused"}
+      </span>
+      <IconButton label="Reset" onClick={() => seek(0)}>
         <RotateCcw />
-      </button>
-      <button aria-label="Previous event" onClick={() => seek(step(-1))}>
+      </IconButton>
+      <IconButton label="Previous event" onClick={() => seek(step(-1))}>
         <StepBack />
-      </button>
-      <button
-        aria-label={playing ? "Pause" : "Play"}
-        className="solid"
+      </IconButton>
+      <IconButton
+        label={playing ? "Pause" : "Play"}
+        className="play"
         onClick={play}
       >
         {playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
-      </button>
-      <button aria-label="Next event" onClick={() => seek(step(1))}>
+      </IconButton>
+      <IconButton label="Next event" onClick={() => seek(step(1))}>
         <StepForward />
-      </button>
+      </IconButton>
       <select
         aria-label="Playback speed"
         title="1× plays 20 ms per second"

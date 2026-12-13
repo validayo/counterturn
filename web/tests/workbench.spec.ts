@@ -171,7 +171,7 @@ test("accessible controls and contrast across workspaces", async ({
       await p.keyboard.press(key);
       if (key === "3") await expect(p.locator(".cases")).toBeVisible();
       const { violations } = await new AxeBuilder({ page: p })
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
         .analyze();
       expect
         .soft(
@@ -259,6 +259,7 @@ test("save a synthetic run, fork active work and reproduce both paths", async ({
   await expect(p.locator(".forkbox")).toContainText(
     "17.0 ms · 4 active · 3 waiting",
   );
+  await expect(p.locator(".forkbox")).toContainText("1 refund obligation");
   await p.getByLabel("Branch name").fill("Stop retrying");
   await p.getByLabel("Retry budget").fill("0");
   await btn("Run continuation").click();
@@ -341,4 +342,167 @@ test("failure lanes follow the cursor through the conflict and retry deadline", 
   await button(p, "Validation").click();
   await expect(p.locator(".credibility")).toContainText("virtual");
   await expect(p.locator(".credibility")).toContainText("wall clock");
+});
+
+test("retain the execution cursor, inspection and comparison across workspaces", async ({
+  page: p,
+}) => {
+  const btn = (name: string) => button(p, name);
+  const event = p.getByLabel("Select event", { exact: true });
+  await event.selectOption("8");
+  await btn("Focus").click();
+  await btn("Events").click();
+  await btn("Wide inspector").click();
+  const time = await p.getByLabel("Execution time").inputValue();
+  await btn("Compare").click();
+  await p.getByLabel("Inspect B event").selectOption("5");
+  const comparison = await p.getByTestId("cursor").first().textContent();
+  await btn("Execution").click();
+  await expect(event).toHaveValue("8");
+  await expect(p.getByLabel("Execution time")).toHaveValue(time);
+  await expect(btn("Events")).toHaveAttribute("aria-pressed", "true");
+  await expect(btn("Wide inspector")).toHaveAttribute("aria-pressed", "true");
+  await expect(btn("Pan left")).toBeEnabled();
+  await btn("Compare").click();
+  await expect(p.getByTestId("cursor").first()).toHaveText(comparison!);
+  await btn("Failures").click();
+  await btn("Retry exhaustion").click();
+  await p.keyboard.press("Home");
+  await btn("Execution").click();
+  await btn("Failures").click();
+  await expect(btn("Retry exhaustion")).toHaveAttribute("aria-pressed", "true");
+  await expect(p.getByLabel("Execution time")).toHaveValue("0");
+});
+test("shared controls respect focus, shortcut settings and keyboard-only navigation", async ({
+  page: p,
+}) => {
+  await p.keyboard.press("Tab");
+  await expect(
+    p.getByRole("link", { name: "Skip to workspace" }),
+  ).toBeFocused();
+  await p.keyboard.press("Enter");
+  await expect(p.locator("#workspace")).toBeFocused();
+  await p.keyboard.press("?");
+  const dialog = p.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(dialog).toBeVisible();
+  await p.keyboard.press("Tab");
+  await expect(dialog.getByRole("checkbox")).toBeFocused();
+  await p.keyboard.press("Space");
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("5");
+  await expect(button(p, "Execution")).toHaveAttribute("aria-current", "page");
+  await p.keyboard.press("Tab");
+  await expect(p.getByLabel("Allocation")).toBeFocused();
+  await p.getByRole("button", { name: "New experiment" }).focus();
+  await p.keyboard.press("Enter");
+  const name = p.getByLabel("Experiment name");
+  await expect(name).toBeFocused();
+  await p.keyboard.type("Keys 12345");
+  await expect(name).toHaveValue("Keys 12345");
+  const count = p.getByLabel("Payments", { exact: true });
+  await count.fill("49");
+  await expect(count).toHaveAttribute("aria-invalid", "true");
+  await expect(count).toHaveAccessibleDescription(/whole number/);
+  await count.press("Enter");
+  await expect(count).toBeFocused();
+  await count.fill("18");
+  await button(p, "Run experiment").press("Enter");
+  await expect(button(p, "Execution")).toHaveAttribute("aria-current", "page");
+  await expect(p.locator(".studio .workspace")).toBeVisible();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).press("Enter");
+  await expect(p.getByLabel("Branch name")).toBeFocused();
+  await button(p, "Run continuation").press("Enter");
+  await expect(button(p, "Compare")).toHaveAttribute("aria-current", "page");
+  await expect(p.locator(".studio .outcomes")).toBeVisible();
+  await button(p, "Execution").press("Enter");
+  await expect(p.getByLabel("Execution time")).toHaveValue("17");
+  await p.getByLabel("Experiment", { exact: true }).selectOption({ index: 0 });
+  await expect(p.getByLabel("Execution source")).toBeVisible();
+});
+test("reflow across the supported widths without covering the transport", async ({
+  page: p,
+}) => {
+  test.setTimeout(90000);
+  async function fits() {
+    const size = await p.evaluate(() => [
+      document.documentElement.scrollWidth,
+      innerWidth,
+    ]);
+    expect(size[0]).toBeLessThanOrEqual(size[1]);
+  }
+  for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+    await p.setViewportSize({ width, height: 900 });
+    for (const title of [
+      "Execution",
+      "Compare",
+      "Failures",
+      "Validation",
+      "Design",
+    ]) {
+      await button(p, title).click();
+      if (title === "Failures") await expect(p.locator(".cases")).toBeVisible();
+      await fits();
+      if (title === "Execution") {
+        const tools = await p.locator(".playtools").boundingBox();
+        const bar = await p.locator(".transport").boundingBox();
+        expect(bar!.y + bar!.height).toBeLessThanOrEqual(tools!.y);
+        if (width < 720) {
+          await p.getByRole("button", { name: /Run settings/ }).click();
+          await fits();
+          await expect(p.getByLabel("Allocation")).toBeVisible();
+          await p.getByRole("button", { name: /Run settings/ }).click();
+        }
+      }
+    }
+  }
+  await button(p, "Run experiment").click();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await expect(p.locator(".forkbox")).toBeVisible();
+  for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+    await p.setViewportSize({ width, height: 900 });
+    await fits();
+  }
+  await button(p, "Run continuation").click();
+  await expect(p.locator(".pair")).toBeVisible();
+  for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+    await p.setViewportSize({ width, height: 900 });
+    await fits();
+  }
+});
+test("check accessible synthetic execution, checkpoints and continuations in both themes", async ({
+  page: p,
+}) => {
+  test.setTimeout(90000);
+  const check = async () => {
+    for (const theme of ["dark", "light"]) {
+      const result = await new AxeBuilder({ page: p })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      expect
+        .soft(
+          result.violations.map((v) => [
+            v.id,
+            v.nodes[0].target,
+            v.nodes[0].failureSummary,
+          ]),
+          theme,
+        )
+        .toEqual([]);
+      await button(p, "Change theme").click();
+    }
+  };
+  await button(p, "New experiment").click();
+  await p.locator(".advanced summary").click();
+  await check();
+  await button(p, "Run experiment").click();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await check();
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await expect(p.locator(".forkbox")).toBeVisible();
+  await check();
+  await button(p, "Run continuation").click();
+  await expect(p.locator(".outcomes")).toBeVisible();
+  await check();
 });
