@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  pareto,
   LIMIT,
   keys,
   parseExperiment,
@@ -115,4 +116,34 @@ test("separate scheduler variance from changed outcomes and unmatched attempts",
   assert.equal(differences(a, delayed).behavior?.at, a.events[0].end);
   delayed.events.pop();
   assert.equal(differences(a, delayed).unmatched, 1);
+});
+
+test("Pareto membership requires feasibility, complete metrics and strict improvement", () => {
+  const row = (p95: number | null, busy = 2, reasons: string[] = []) => ({
+    objectives: [p95, 4, busy, 2, 0],
+    reasons,
+  });
+  assert.deepEqual(
+    pareto([
+      row(0, 0, ["loss"]),
+      row(null),
+      row(NaN),
+      row(2),
+      row(2),
+      row(3),
+      row(4, 1),
+      row(2, 3),
+    ]),
+    [
+      "Rejected",
+      "Rejected",
+      "Rejected",
+      "Frontier",
+      "Frontier",
+      "Dominated",
+      "Frontier",
+      "Dominated",
+    ],
+  );
+  assert.deepEqual(pareto([]), []);
 });

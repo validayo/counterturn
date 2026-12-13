@@ -56,6 +56,8 @@ export type Trace = {
   lock_ms: number;
 };
 export type Metrics = {
+  capacity_ms?: number;
+  peak_workers?: number;
   p50: number | null;
   p95: number | null;
   p99: number | null;
@@ -76,6 +78,7 @@ export type Metrics = {
   cents: Record<string, number>;
 };
 export type Run = {
+  capacity?: [number, number, number][];
   clock: "wall_ms" | "virtual_ms";
   release: number;
   metrics: Metrics;
@@ -609,4 +612,24 @@ export function differences(a: Run, b: Run) {
     behavior: behavior.sort((l, r) => l.at - r.at)[0],
     unmatched: pairs.filter((p) => !p.l || !p.r).length,
   };
+}
+
+type Score = { reasons: string[]; objectives: (number | null)[] };
+export function pareto(rows: Score[]) {
+  const feasible = (r: Score) =>
+    !r.reasons.length &&
+    r.objectives.length === 5 &&
+    r.objectives.every((x) => x != null && Number.isFinite(x) && x >= 0);
+  const pool = rows.filter(feasible);
+  return rows.map((r) =>
+    !feasible(r)
+      ? "Rejected"
+      : pool.some(
+            (q) =>
+              q.objectives.every((x, i) => x! <= r.objectives[i]!) &&
+              q.objectives.some((x, i) => x! < r.objectives[i]!),
+          )
+        ? "Dominated"
+        : "Frontier",
+  );
 }

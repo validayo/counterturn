@@ -2005,3 +2005,235 @@ summary:hover {
     margin-left: 0;
   }
 }
+
+/* Checkpoint lineage and measured trade-offs */
+.lineage,
+.strategyBoard {
+  min-width: 0;
+  padding: var(--s4) var(--s5);
+  border-bottom: 1px solid var(--line);
+}
+.lineage {
+  background: var(--panel);
+  max-height: 45vh;
+  overflow: auto;
+}
+.lineage h3,
+.strategyBoard h2 {
+  margin: 0;
+}
+.lineage ul {
+  margin: 0;
+  list-style: none;
+  padding-inline-start: var(--s4);
+  border-left: 1px solid var(--line2);
+}
+.lineage summary {
+  padding-block: var(--s2);
+  font-weight: 500;
+}
+.lineage .axisLine {
+  font-size: var(--small);
+  color: var(--muted);
+}
+.axisLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-block: var(--s2);
+}
+.axisLine label {
+  min-height: var(--target);
+  max-width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.axisLine label:has(input) {
+  cursor: pointer;
+}
+.axisLine input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+.axisLine strong,
+.progressLine span:last-child {
+  margin-left: auto;
+}
+.gridAxes,
+.trade {
+  display: grid;
+  gap: var(--s3);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+aside .gridAxes {
+  grid-template-columns: 1fr;
+}
+aside .axisLine strong {
+  margin-left: 0;
+}
+.strategyBoard .gridAxes {
+  max-width: 56rem;
+}
+.strategyBoard fieldset {
+  min-width: 0;
+}
+.progressLine {
+  background: var(--panel);
+  padding: var(--s3);
+  border-block: 1px solid var(--line);
+}
+.progressLine progress {
+  max-width: 100%;
+}
+.trade {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  border-block: 1px solid var(--line);
+  margin-block: var(--s3);
+  padding-block: var(--s4);
+  gap: var(--s5);
+}
+.trade > div:only-child {
+  grid-column: 1/-1;
+}
+.trade > div:first-child:not(:only-child) {
+  font-size: var(--small);
+}
+.scatter {
+  position: relative;
+  height: 9rem;
+  margin: var(--s5);
+  border-left: 1px solid var(--line2);
+  border-bottom: 1px solid var(--line2);
+  background: var(--panel);
+}
+.scatter span {
+  pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, 50%);
+  font-size: var(--heading);
+  line-height: 1;
+}
+.scatter span.selectedPoint {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 50%;
+  z-index: 1;
+}
+.scatter button {
+  position: absolute;
+  transform: translate(-50%, 50%);
+  padding: 0;
+  width: var(--target);
+  height: var(--target);
+  font-size: var(--label);
+  background: none;
+  border: 0;
+}
+.strategyBoard .scatter button[aria-pressed] {
+  background: transparent;
+  box-shadow: none;
+}
+.scatter button:is(:focus-visible, :hover) {
+  z-index: 1;
+  outline: 2px solid currentColor;
+  border-radius: 50%;
+}
+.scatter button:focus-visible {
+  z-index: 2;
+  outline-offset: 2px;
+  outline-color: var(--blue);
+}
+.studio .labnav select {
+  max-width: min(100%, 12.5rem);
+}
+.studio .labnav span {
+  flex-basis: auto;
+}
+@media (min-width: 769px) {
+  .map.many:has(> svg) {
+    min-height: var(--worker-height);
+  }
+}
+.strategyBoard .axisLine {
+  max-width: 100%;
+}
+.strategyBoard .gridAxes {
+  gap: var(--s4);
+}
+.strategyBoard .progressLine {
+  gap: var(--s3);
+}
+.strategyBoard p {
+  max-width: 95ch;
+}
+
+.scoreTable {
+  max-width: 100%;
+  overflow: auto;
+  max-height: 28rem;
+}
+.scoreTable thead {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+.scoreTable :is(button, tr) {
+  scroll-margin: 4rem;
+}
+.scoreTable button {
+  text-align: left;
+  padding-inline: 0;
+}
+.scoreTable tr.chosen {
+  background: var(--soft);
+}
+.chosen button {
+  color: var(--mint);
+}
+.forkcontrols > .field {
+  max-width: 13rem;
+}
+.forkcontrols .fields {
+  min-width: min(100%, 25rem);
+}
+@media (max-width: 768px) {
+  .trade,
+  .gridAxes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .strategyBoard,
+  .lineage {
+    padding: var(--s3);
+  }
+  .axisLine strong,
+  .progressLine span:last-child {
+    margin-left: 0;
+  }
+  .lineage ul {
+    padding-inline-start: var(--s2);
+  }
+  .forkcontrols > .field {
+    max-width: 100%;
+  }
+}
+
+.timehead {
+  container-type: inline-size;
+}
+@container (width < 15rem) {
+  .timehead .transport {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .timehead .transport code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.gridSettings summary {
+  padding-block: var(--s2);
+}

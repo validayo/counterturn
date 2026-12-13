@@ -72,6 +72,10 @@ function Network({
   const size = Math.max(300, n * 68 + 28),
     y = size / 2;
   const at = (i: number) => y + (i - (n - 1) / 2) * 68;
+  const inactive = (i: number) =>
+    i >= (r.capacity?.findLast((v) => v[0] <= t)?.[1] ?? n)
+      ? "Offline"
+      : "Idle";
   const gate = t >= start && t < r.release;
   function link(
     x: number,
@@ -161,7 +165,11 @@ function Network({
               cx={16}
               cy={24}
               r="4"
-              fill={sub === "Idle" ? "var(--faint)" : "var(--mint)"}
+              fill={
+                sub === "Idle" || sub === "Offline"
+                  ? "var(--faint)"
+                  : "var(--mint)"
+              }
             />
             <text x={29} y="29">
               {title}{" "}
@@ -185,7 +193,12 @@ function Network({
     );
   }
   return (
-    <div className="map" role="group" aria-label="Services">
+    <div
+      className={n > 5 ? "map many" : "map"}
+      style={{ "--worker-height": size * 0.8 + "px" } as React.CSSProperties}
+      role="group"
+      aria-label="Services"
+    >
       <div className="compact">
         <button onClick={() => inspect("Queue")}>
           <Layers />
@@ -205,7 +218,7 @@ function Network({
                 )
               }
             >
-              {worker(i)} · {e ? pid(e.pid) : "Idle"}
+              {worker(i)} · {e ? pid(e.pid) : inactive(i)}
             </button>
           ))}
         </div>
@@ -220,7 +233,7 @@ function Network({
       </div>
       <svg
         viewBox={"0 0 920 " + size}
-        style={{ minHeight: n > 5 ? size : undefined }}
+
         aria-label="Service topology"
       >
         {Array.from({ length: n }, (_, i) => [
@@ -245,7 +258,7 @@ function Network({
             at(i),
             174,
             worker(i),
-            active[i] ? pid(active[i]!.pid) : "Idle",
+            active[i] ? pid(active[i]!.pid) : inactive(i),
             "worker",
             Boxes,
             () => {
@@ -815,6 +828,7 @@ function PlaybackTools({
   guide,
   guideStep,
   finished,
+  after = 0,
   checkpoint,
   playing,
 }: {
@@ -834,12 +848,19 @@ function PlaybackTools({
   guide: () => void;
   guideStep: number;
   finished: boolean;
+  after?: number;
   checkpoint?: (at: number) => void;
   playing: boolean;
 }) {
   const step = (amount: number) =>
     plot.current?.scrollBy({ left: amount * plot.current.clientWidth * 0.55 });
-  const bound = r.events.findLast((e) => e.worker !== "provider" && e.end <= t);
+  const last = r.events.findLast((e) => e.worker !== "provider");
+  const bound =
+    last && t <= last.end
+      ? r.events.findLast(
+          (e) => e.worker !== "provider" && e.end <= t && e.end > after,
+        )
+      : undefined;
   const focus = () => {
     if (!selected) return;
     Z(
@@ -985,6 +1006,7 @@ export function Execution({
   panel,
   open,
   initial = 0,
+  after = 0,
   checkpoint,
   scopeId,
 }: {
@@ -994,6 +1016,7 @@ export function Execution({
   panel: boolean;
   open: () => void;
   initial?: number;
+  after?: number;
   checkpoint?: (t: number) => void;
   scopeId: string;
 }) {
@@ -1104,6 +1127,7 @@ export function Execution({
     start,
     scope: tab,
   };
+  const capacity = r.capacity?.findLast((row) => row[0] <= time);
   const s = snapshot(r, time);
   useLayoutEffect(() => {
     const host = plot.current,
@@ -1178,6 +1202,17 @@ export function Execution({
         )}
         <div className="strip" role="group" aria-label="Current payment state">
           <strong>Now · {stamp(time)}</strong>
+          {capacity && (
+            <span>
+              Workers{" "}
+              <b>
+                {capacity[2]} effective · {capacity[1]} target
+                {capacity[2] > capacity[1]
+                  ? " · " + (capacity[2] - capacity[1]) + " draining"
+                  : ""}
+              </b>
+            </span>
+          )}
           {[
             ["Waiting", s.waiting],
             ["Confirmed", s.count],
@@ -1218,6 +1253,7 @@ export function Execution({
             guide,
             guideStep,
             finished: guideStep === clues.length,
+            after,
             checkpoint,
             playing,
           }}

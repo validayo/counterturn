@@ -67,6 +67,9 @@ REQUIRED |= frozenset(
 )
 
 
+REQUIRED |= frozenset("""web/src/strategies.tsx""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

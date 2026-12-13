@@ -172,6 +172,7 @@ export function Comparison({
     at ?? timing?.at ?? 0,
     (d): number => nearest(times, time, d, end),
   );
+  const [focus, focusOn] = useViewState("focus", "both");
   const [expanded, expand] = useViewState("stack", false);
   const metrics = [a.metrics, z.metrics];
   const affected = Array.from(
@@ -229,6 +230,13 @@ export function Comparison({
                     : stamp(m.recovery) + " recovery"}{" "}
               · {fmt(m.amplification, 2)}× attempts · {fmt(100 * m.utilization)}
               % busy
+              {at != null && (
+                <span>
+                  {" "}
+                  · {m.busy} busy / {m.capacity_ms ?? m.elapsed * workers[i]}{" "}
+                  worker-ms · peak queue {m.queue_peak}
+                </span>
+              )}
             </span>
           </div>
         ))}
@@ -238,7 +246,17 @@ export function Comparison({
           <GitFork />
           Synchronized replay
         </span>
+        <select
+          aria-label="Visible timelines"
+          value={focus}
+          onChange={(e) => focusOn(e.target.value)}
+        >
+          <option value="both">Both timelines</option>
+          <option value="0">Focus A</option>
+          <option value="1">Focus B</option>
+        </select>
         <button
+          disabled={focus !== "both"}
           className="stackControl"
           aria-pressed={expanded}
           onClick={() => expand(!expanded)}
@@ -294,8 +312,13 @@ export function Comparison({
           <ArrowRight />
         </button>
       </div>
-      <div className={"duo plots" + (expanded ? " stacked" : "")}>
+      <div
+        className={
+          "duo plots" + (expanded || focus !== "both" ? " stacked" : "")
+        }
+      >
         {[a, z].map((r, i) => {
+          if (focus !== "both" && focus !== String(i)) return null;
           const s = snapshot(r, time);
           return (
             <div key={i}>

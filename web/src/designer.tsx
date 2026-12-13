@@ -1,4 +1,13 @@
-import { useId, useState } from "react";
+import {
+  GridFields,
+  StrategyResults,
+  parseGrid,
+  initialGrid,
+  type Step,
+  type Candidate,
+  type Search,
+} from "./strategies";
+import { useId, useState, useRef, type ReactNode } from "react";
 import {
   GitFork,
   Play,
@@ -28,6 +37,7 @@ const defaults = {
 };
 type Config = typeof defaults;
 type Point = {
+  parent?: string;
   at: number;
   active: number;
   waiting: number;
@@ -37,7 +47,16 @@ type Point = {
   id: string;
 };
 type RecordRun = { trace: Trace; run: Run; id: string; workload: string };
-type Recipe = { name: string; point: Point; change: Retry; id: string };
+type Recipe = {
+  version?: 1;
+  path?: Step[];
+  workers?: number;
+  summary?: string;
+  name: string;
+  point: Point;
+  change: Retry;
+  id: string;
+};
 type Entry = {
   key: string;
   name: string;
@@ -165,11 +184,17 @@ function Strategy({
 function strategy(v: Retry) {
   return v.policy + " · " + v.budget + " retries · " + v.delay + " ms base";
 }
-async function simulate<T>(config: Config, more: object = {}): Promise<T> {
+async function simulate<T>(
+  config: Config,
+  more: object = {},
+  cancel?: AbortSignal,
+): Promise<T> {
   const res = await fetch("/api/simulate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(8000),
+    signal: cancel
+      ? AbortSignal.any([cancel, AbortSignal.timeout(8000)])
+      : AbortSignal.timeout(8000),
     body: JSON.stringify({ config, ...more }),
   });
   if (!res.ok) throw Error(await res.text());
@@ -210,8 +235,7 @@ export function useDesigner(
     [busy, B] = useState(false),
     [error, Err] = useState(""),
     [info, I] = useState("");
-  const [seekAt, T] = useState(0),
-    [rev, U] = useState(0);
+  const [rev, U] = useState(0);
   const c = entry.config;
   function update(next: Partial<Entry>) {
     edit({
@@ -260,70 +284,316 @@ export function useDesigner(
         throw Error("Reproduction mismatch. Saved scenario retained.");
       save({ ...v, name: v.name.trim(), id: result.id });
       select({ ...v, name: v.name.trim(), id: result.id });
+      cache.current.clear();
+      report(undefined);
+      exploreTo(false);
+      setTree(false);
       R(result);
       C(undefined);
       P(undefined);
       A(undefined);
-      T(0);
+
       sideTo("original");
       show(0);
       U((n) => n + 1);
     });
   }
+  const [capacity, setCapacity] = useState(4);
+  const [tree, setTree] = useState(false);
+  const [grid, editGrid] = useState(initialGrid);
+  const [explore, exploreTo] = useState(false);
+  const [search, report] = useState<Search>();
+  const [filter, filterTo] = useState("All"),
+    [pick, pickTo] = useState("");
+  const cancel = useRef<AbortController | null>(null);
+  const cache = useRef(new Map<string, RecordRun>());
+  const [against, againstTo] = useState<"parent" | "original">("parent");
+  const owner = side === "branch" ? recipe : undefined;
+  const byId = (id?: string) => entry.branches.find((v) => v.id === id);
+  const ownerId = owner?.id ?? root?.id;
+  const pathOf = (r?: Recipe) => r?.path ?? [];
+  const selected = side === "branch" ? child : root;
+  const checkpointOwner = (p: Point) => byId(p.parent);
+  const displayName = (id?: string) =>
+    byId(id)?.name ?? (id && id === recipe?.id ? recipe.name : "Original");
+  const parentRecord = byId(recipe?.point.parent);
+  const relative = against === "parent" ? parentRecord : undefined;
+  const baseline = relative ? cache.current.get(relative.id) : root;
+  const sourceLabel = (r?: Recipe) =>
+    (r?.workers ?? c.workers) + " workers · " + strategy(r?.change ?? c.retry);
+  const peak = (v: RecordRun) => v.run.metrics.peak_workers ?? c.workers;
+  const space = parseGrid(grid);
+  const canFork = pathOf(owner).length < 4 && (!owner || !!byId(owner.id));
+  const chosenPoint =
+    point ?? entry.points.find((p) => (p.parent ?? root?.id) === ownerId);
+  const verify = async (r?: Recipe): Promise<RecordRun> => {
+    if (!root) throw Error("Reproduce the experiment first.");
+    if (!r) return root;
+    const cached = cache.current.get(r.id);
+    if (cached) return cached;
+    if (r.version !== 1 || !r.path?.length)
+      throw Error("Reopen the saved continuation first.");
+    const record = await simulate<RecordRun>(c, { version: 1, path: r.path });
+    if (record.id !== r.id || record.workload !== root.workload)
+      throw Error("Branch reproduction mismatch.");
+    cache.current.set(r.id, record);
+    return record;
+  };
   function checkpoint(at: number) {
     void work(async () => {
-      const { point } = await simulate<{ point: Point }>(c, { at });
-      if (
-        entry.points.length >= 30 &&
-        !entry.points.some((v) => v.id === point.id)
-      )
+      const res = await simulate<{ point: Point; parent: string }>(c, {
+        version: 1,
+        path: pathOf(owner),
+        at,
+      });
+      if (res.parent !== ownerId) throw Error("Parent mismatch.");
+      const p = { ...res.point, parent: res.parent };
+      if (entry.points.length >= 30 && !entry.points.some((v) => v.id === p.id))
         throw Error("This run already has 30 checkpoints.");
       save({
         ...entry,
-        points: [point, ...entry.points.filter((v) => v.id !== point.id)],
+        points: [p, ...entry.points.filter((v) => v.id !== p.id)],
       });
-      returnTo(point);
+      await restorePoint(p);
     });
   }
-  function returnTo(p: Point) {
-    T(p.at);
-    if (root) forget(root.run);
-    sideTo("original");
+  async function restorePoint(p: Point) {
+    const from = checkpointOwner(p);
+    const v = await verify(from);
+    if (p.parent && v.id !== p.parent)
+      throw Error("Missing checkpoint parent.");
+    if (from) {
+      await verify(checkpointOwner(from.point));
+      A(from);
+      C(v);
+    }
+    forget(v.run);
+    sideTo(from ? "branch" : "original");
     show(0);
     P(p);
+    setTree(false);
+    exploreTo(false);
     U((n) => n + 1);
     N("Alternative " + (entry.branches.length + 1));
-    D({ policy: "backoff", budget: 4, delay: 20 });
+    D(from?.change ?? { policy: "backoff", budget: 4, delay: 20 });
+    setCapacity(from?.workers ?? c.workers);
   }
-  function branch(p: Point, policy: Retry, label: string, expected?: string) {
+  function branch(
+    p: Point,
+    policy: Retry,
+    label: string,
+    workers: number,
+    expected?: string,
+    legacy?: Recipe,
+  ) {
     void work(async () => {
-      const alt = await simulate<RecordRun>(c, {
+      const from = checkpointOwner(p);
+      const parent = await verify(from);
+      if (p.parent && parent.id !== p.parent)
+        throw Error("Missing branch parent.");
+      const step = {
+        parent: parent.id,
         at: p.at,
         checkpoint: p.id,
         change: policy,
-      });
+        workers,
+      };
+      const path = [...pathOf(from), step];
+      if (legacy) {
+        const old = await simulate<RecordRun>(c, {
+          at: p.at,
+          checkpoint: p.id,
+          change: policy,
+        });
+        if (old.id !== legacy.id) throw Error("Saved continuation mismatch.");
+      }
+      const alt = await simulate<RecordRun>(c, { version: 1, path });
       if (alt.workload !== root?.workload || (expected && alt.id !== expected))
         throw Error("Branch no longer matches this workload.");
-      const rec = { point: p, change: policy, name: label.trim(), id: alt.id };
+      const m = alt.run.metrics,
+        before = parent.run.metrics.winners;
+      const changed = Array.from(
+        new Set([...Object.keys(before), ...Object.keys(m.winners)]),
+      ).filter((k) => before[k] !== m.winners[k]).length;
+      const rec: Recipe = {
+        version: 1,
+        path,
+        workers,
+        point: { ...p, parent: parent.id },
+        change: policy,
+        name: byId(alt.id)?.name ?? label.trim(),
+        id: alt.id,
+        summary:
+          status(m) +
+          " · " +
+          m.reconciled +
+          "/" +
+          c.count +
+          " reconciled · " +
+          changed +
+          " changed slots",
+      };
       const branches = [
         rec,
-        ...entry.branches.filter(
-          (v) =>
-            v.id !== alt.id ||
-            v.change.policy !== policy.policy ||
-            v.change.delay !== policy.delay ||
-            v.change.budget !== policy.budget,
-        ),
+        ...entry.branches.filter((v) => v.id !== alt.id && v !== legacy),
       ];
-      if (branches.length > 20)
-        throw Error("This scenario already has 20 branches.");
-      save({ ...entry, branches });
-      A(rec);
-      C(alt);
-      P(undefined);
-      show(1);
+      if (branches.length <= 20) {
+        save({ ...entry, branches });
+        cache.current.set(rec.id, alt);
+      } else if (!expected)
+        throw Error(
+          "Limit of 20 saved branches. Reproduce a new configuration to save more.",
+        );
+      activate(rec, alt, !!expected);
     });
   }
+  function activate(r: Recipe, run: RecordRun, inspect: boolean) {
+    C(run);
+    A(r);
+    sideTo("branch");
+    againstTo("parent");
+    P(undefined);
+    exploreTo(false);
+    setTree(false);
+    show(inspect ? 0 : 1);
+  }
+  function reopen(r: Recipe, inspect = false) {
+    if (!r.version)
+      return branch(r.point, r.change, r.name, c.workers, undefined, r);
+    void work(async () => {
+      const from = checkpointOwner(r.point);
+      const parent = await verify(from);
+      if (r.point.parent !== parent.id) throw Error("Parent unavailable.");
+      activate(r, await verify(r), inspect);
+    });
+  }
+  function compare(target: "parent" | "original") {
+    againstTo(target);
+    sideTo("branch");
+    P(undefined);
+    setTree(false);
+    exploreTo(false);
+    show(1);
+  }
+  function beginSearch() {
+    if (!space.valid || !chosenPoint || !selected || !root || busy) return;
+    const p = chosenPoint;
+    const parent = selected.id;
+    const controller = new AbortController();
+    cancel.current = controller;
+    const job: Search = {
+      rows: [],
+      total: space.count,
+      phase: "Running",
+      label: displayName(parent),
+      parent,
+      at: p.at,
+      checkpoint: p.id,
+    };
+    report(job);
+    filterTo("All");
+    pickTo("");
+    void work(async () => {
+      const rows: Candidate[] = [];
+      try {
+        for (let index = 0; index < job.total; index++) {
+          controller.signal.throwIfAborted();
+          const res = await simulate<Candidate>(
+            c,
+            {
+              version: 1,
+              path: pathOf(owner),
+              grid: space.grid,
+              index,
+              at: p.at,
+              parent,
+              checkpoint: p.id,
+            },
+            controller.signal,
+          );
+          controller.signal.throwIfAborted();
+          if (
+            res.workload !== root.workload ||
+            res.step.parent !== parent ||
+            res.step.checkpoint !== p.id
+          )
+            throw Error("Mismatched candidate.");
+          rows.push(res);
+          report({
+            ...job,
+            rows: [...rows],
+            phase: rows.length === job.total ? "Complete" : "Running",
+          });
+        }
+      } catch (error) {
+        report({
+          ...job,
+          rows,
+          phase: controller.signal.aborted ? "Cancelled" : "Stopped",
+        });
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        cancel.current = null;
+      }
+    });
+  }
+  function openCandidate(r: Candidate) {
+    const p = entry.points.find((p) => p.id === r.step.checkpoint);
+    if (!p) {
+      Err("Checkpoint unavailable. Reproduce the parent first.");
+      return;
+    }
+    branch(
+      p,
+      r.step.change,
+      "Candidate " + r.id.slice(0, 6),
+      r.step.workers,
+      r.id,
+    );
+  }
+  function explorer(id: string, depth = 0): ReactNode {
+    if (depth === 4) return null;
+    const descendants = entry.branches.filter(
+      (v) => (v.point.parent ?? root?.id) === id,
+    );
+    return descendants.length ? (
+      <ul>
+        {descendants.map((v) => (
+          <li key={v.id}>
+            <details open>
+              <summary>
+                {v.name} · {stamp(v.point.at)} from{" "}
+                {displayName(v.point.parent)} ·{" "}
+                {v.summary ?? "Reproduce to verify"}
+              </summary>
+              <div className="axisLine">
+                <span>{sourceLabel(v)}</span>
+                <code>{v.id.slice(0, 8)}</code>
+                <button
+                  disabled={busy}
+                  onClick={() => reopen(v, true)}
+                  aria-label={"Inspect " + v.name}
+                >
+                  Inspect
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => void work(() => restorePoint(v.point))}
+                >
+                  Return to fork
+                </button>
+                <button disabled={busy} onClick={() => reopen(v)}>
+                  Compare to parent
+                </button>
+              </div>
+              {explorer(v.id, depth + 1)}
+            </details>
+          </li>
+        ))}
+      </ul>
+    ) : null;
+  }
+  const board = mode === "compare" && explore;
   const shown = mode === "branch" ? child : root;
   function openForm() {
     show(4);
@@ -386,7 +656,7 @@ export function useDesigner(
           {error}
         </div>
       )}
-      {busy && (
+      {busy && !board && (
         <div className="note" role="status">
           Computing locally…
         </div>
@@ -496,6 +766,16 @@ export function useDesigner(
           </form>
           <aside>
             <section>
+              <details className="gridSettings">
+                <summary>Strategy grid · {space.count} candidates</summary>
+                <p>
+                  Set comma-separated values. Run the experiment, pause at a
+                  checkpoint, then choose Explore strategies in Compare.
+                </p>
+                <GridFields value={grid} set={editGrid} />
+              </details>
+            </section>
+            <section>
               <h3>
                 <History />
                 Local history
@@ -570,6 +850,8 @@ export function useDesigner(
               aria-pressed={mode === "original"}
               onClick={() => {
                 sideTo("original");
+                setTree(false);
+                exploreTo(false);
                 P(undefined);
                 show(0);
               }}
@@ -582,6 +864,8 @@ export function useDesigner(
                   aria-pressed={mode === "branch"}
                   onClick={() => {
                     sideTo("branch");
+                    setTree(false);
+                    exploreTo(false);
                     show(0);
                     P(undefined);
                   }}
@@ -594,14 +878,17 @@ export function useDesigner(
               <select
                 aria-label="Return to checkpoint"
                 value=""
-                onChange={(e) => returnTo(entry.points[+e.target.value])}
+                onChange={(e) => {
+                  const p = entry.points[+e.target.value];
+                  void work(() => restorePoint(p));
+                }}
               >
                 <option value="" disabled>
                   Return to checkpoint
                 </option>
                 {entry.points.map((p, i) => (
                   <option key={p.id} value={i}>
-                    {stamp(p.at)} · {p.active} active
+                    {displayName(p.parent)} · {stamp(p.at)} · {p.active} active
                   </option>
                 ))}
               </select>
@@ -612,7 +899,7 @@ export function useDesigner(
                 value=""
                 onChange={(e) => {
                   const r = entry.branches[+e.target.value];
-                  branch(r.point, r.change, r.name, r.id);
+                  reopen(r);
                 }}
               >
                 <option disabled value="">
@@ -625,22 +912,64 @@ export function useDesigner(
                 ))}
               </select>
             )}
+            <button aria-expanded={tree} onClick={() => setTree(!tree)}>
+              <GitFork />
+              Lineage · {entry.branches.length}
+            </button>
+            <button
+              aria-pressed={board}
+              onClick={() => {
+                setTree(false);
+                exploreTo(!board);
+                if (board && child) {
+                  sideTo("branch");
+                  P(undefined);
+                }
+                show(1);
+              }}
+            >
+              Explore strategies
+            </button>
+            {recipe && (
+              <button onClick={() => compare("parent")}>
+                {parentRecord ? "Compare to parent" : "Compare to original"}
+              </button>
+            )}
+            {parentRecord && (
+              <button onClick={() => compare("original")}>
+                Compare to original
+              </button>
+            )}
             <span>
-              {mode === "original" || !recipe
-                ? strategy(c.retry)
-                : "Fork at " +
-                  stamp(recipe!.point.at) +
-                  " · " +
-                  strategy(recipe!.change)}
+              {board || mode !== "compare"
+                ? displayName(ownerId)
+                : recipe?.name}{" "}
+              · {sourceLabel(mode === "compare" && !board ? recipe : owner)}
             </span>
           </fieldset>
-          {point && mode === "original" && (
+          {tree && root && (
+            <section aria-label="Branch lineage" className="lineage">
+              <h3>
+                Original · {sourceLabel()} · {status(root.run.metrics)} ·{" "}
+                {root.run.metrics.reconciled}/{c.count} reconciled
+              </h3>
+              {entry.branches.length ? (
+                explorer(root.id)
+              ) : (
+                <p>
+                  No continuations yet. Pause after a worker completion and
+                  create a checkpoint.
+                </p>
+              )}
+            </section>
+          )}
+          {point && mode !== "compare" && (
             <form
               aria-label="Checkpoint continuation"
               className="forkbox"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (name.trim()) branch(point, change, name);
+                if (name.trim()) branch(point, change, name, capacity);
                 else Err("Enter a branch name.");
               }}
             >
@@ -653,9 +982,9 @@ export function useDesigner(
                 </h3>
                 <p>
                   After all completions and dispatch at this time. Active work
-                  and scheduled retries stay intact. Only subsequent retry
-                  decisions change. Attempts already spent count against the new
-                  budget.
+                  and scheduled retries stay intact. New workers take ready work
+                  immediately. Retiring workers finish their current attempt.
+                  Spent retries count toward the new budget.
                 </p>
                 <div className="forkcontrols">
                   <label className="field">
@@ -669,6 +998,14 @@ export function useDesigner(
                       onChange={(e) => N(e.target.value)}
                     />
                   </label>
+                  <NumberField
+                    title="Worker target"
+                    v={capacity}
+                    lo={1}
+                    hi={8}
+                    help="After draining"
+                    change={setCapacity}
+                  />
                   <Strategy value={change} onChange={D} />
                   <button className="solid">Run continuation</button>
                   <button type="button" onClick={() => P(undefined)}>
@@ -678,7 +1015,64 @@ export function useDesigner(
               </fieldset>
             </form>
           )}
-          {mode === "compare" && !child ? (
+          {board ? (
+            <section
+              className="strategyBoard"
+              aria-label="Strategy exploration"
+            >
+              <h2>Strategy exploration</h2>
+              <p>
+                Continue {displayName(ownerId)}{" "}
+                {chosenPoint
+                  ? "from " +
+                    stamp(chosenPoint.at) +
+                    " · " +
+                    chosenPoint.id.slice(0, 10)
+                  : "from a saved checkpoint"}
+                . Scheduled work and spent attempts stay intact. Each candidate
+                replays the same verified prefix.
+              </p>
+              <fieldset disabled={busy}>
+                <GridFields value={grid} set={editGrid} />
+              </fieldset>
+              <div className="axisLine">
+                {chosenPoint && canFork ? (
+                  <button
+                    disabled={busy || !space.valid}
+                    className="solid"
+                    onClick={beginSearch}
+                  >
+                    Start search
+                  </button>
+                ) : (
+                  <>
+                    <button onClick={() => show(0)}>Open execution</button>
+                    <span>
+                      {canFork
+                        ? "Pause after a worker completion and create a checkpoint."
+                        : "Choose an earlier saved branch to continue."}
+                    </span>
+                  </>
+                )}
+                {search?.phase === "Running" && (
+                  <button onClick={() => cancel.current?.abort()}>
+                    Cancel search
+                  </button>
+                )}
+              </div>
+              {search && (
+                <StrategyResults
+                  search={search}
+                  open={openCandidate}
+                  busy={busy}
+                  filter={filter}
+                  setFilter={filterTo}
+                  pick={pick}
+                  setPick={pickTo}
+                />
+              )}
+            </section>
+          ) : mode === "compare" && !child ? (
             <section className="empty">
               <h2>Compare a continuation</h2>
               <p>
@@ -689,24 +1083,29 @@ export function useDesigner(
                 Open execution
               </button>
             </section>
-          ) : mode === "compare" && child && root && recipe ? (
+          ) : mode === "compare" && child && baseline && recipe ? (
             <div className="pair">
               <div className="duo">
                 <section>
-                  <b>A · Original</b>　{strategy(c.retry)}
+                  <b>A · {relative?.name ?? "Original"}</b>　
+                  {sourceLabel(relative)}
                 </section>
                 <section>
-                  <b>B · {recipe.name}</b>　{strategy(recipe.change)}
+                  <b>B · {recipe.name}</b>　{sourceLabel(recipe)}
                 </section>
               </div>
-              <Session owner={child}>
+              <Session owner={child} scope={baseline.id}>
                 <Comparison
-                  key={child.id}
-                  a={root.run}
+                  key={baseline.id + child.id}
+                  a={baseline.run}
                   z={child.run}
-                  workers={[c.workers, c.workers]}
+                  workers={[peak(baseline), peak(child)]}
                   start={c.start}
-                  at={recipe.point.at}
+                  at={
+                    relative
+                      ? recipe.point.at
+                      : (recipe.path?.[0]?.at ?? recipe.point.at)
+                  }
                 />
               </Session>
             </div>
@@ -718,26 +1117,31 @@ export function useDesigner(
                   {shown.run.metrics.reconciled}/{c.count} reconciled ·{" "}
                   {shown.run.state.exhausted?.length ?? 0} exhausted deliveries
                   ·{" "}
-                  {mode === "original"
-                    ? point
-                      ? "Editing a continuation from " + stamp(point.at) + "."
-                      : "Pause after a worker completion to create a checkpoint."
-                    : "Return to an original checkpoint to branch again."}
+                  {point
+                    ? "Editing a continuation from " + stamp(point.at) + "."
+                    : !canFork
+                      ? "Saved branch or depth limit reached."
+                      : owner
+                        ? "Pause after a worker completion later than " +
+                          stamp(owner.point.at) +
+                          "."
+                        : "Pause after a worker completion to create a checkpoint."}
+                  {shown.run.metrics.unresolved.length > 0 &&
+                    " Unresolved amounts remain recorded without scheduled retries."}
                 </div>
                 <Session owner={shown.run}>
                   <Execution
                     key={shown.id + mode + rev}
                     r={shown.run}
                     w={shown.trace}
-                    n={c.workers}
+                    n={peak(shown)}
+                    after={owner?.point.at}
                     panel={panel}
                     open={open}
-                    initial={mode === "branch" ? recipe!.point.at : seekAt}
+                    initial={point?.at ?? owner?.point.at ?? 0}
                     scopeId={shown.id}
                     checkpoint={
-                      mode === "original" && !point && !busy
-                        ? checkpoint
-                        : undefined
+                      canFork && !point && !busy ? checkpoint : undefined
                     }
                   />
                 </Session>
