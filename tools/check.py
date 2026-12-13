@@ -83,6 +83,9 @@ REQUIRED |= {".gitleaksignore"}
 REQUIRED |= frozenset("""lab/test_accounting.py""".split())
 
 
+REQUIRED |= frozenset("""lab/finite.py lab/test_finite.py""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

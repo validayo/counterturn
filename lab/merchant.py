@@ -43,7 +43,7 @@ def accept(db, trace):
 
 def reset(cluster, trace):
     with cluster.connect() as db, cluster.connect("provider") as provider:
-        db.execute("TRUNCATE outbox, ledger, inbox, deposits, slots")
+        db.execute("TRUNCATE exhausted, outbox, ledger, inbox, deposits, slots")
         provider.execute("TRUNCATE transfers")
         accept(db, trace)
 
@@ -76,7 +76,7 @@ def normal(stage, pid, **context):
     pass
 
 
-def claim(db, trace, policy, now, hook=normal):
+def claim(db, trace, policy, now, hook=normal, *, finite=None):
     with db.transaction():
         job = db.execute(
             """SELECT i.id,i.pid,i.tries,i.due,d.slot,d.cents,d.expires,d.service,d.lose_ack
@@ -89,6 +89,8 @@ def claim(db, trace, policy, now, hook=normal):
             return None
         delivery, pid, n, due, slot, cents, expires, service, lose_ack = job
         start = now()
+        if finite is not None:
+            hook("admitted", pid, delivery=delivery, attempt=n, start=start)
         sleep(service / 1000)
         try:
             with db.transaction():
@@ -129,12 +131,22 @@ def claim(db, trace, policy, now, hook=normal):
             action = "timeout"
         lost = action != "timeout" and lose_ack and n == 0
         again = action == "timeout" or lost
-        due_next = (
-            now()
-            + delay(policy, trace["seed"], delivery, n, trace["outage_ms"] - now())
-            if again
-            else None
-        )
+        due_next = None
+        if again:
+            if finite is None:
+                due_next = now() + delay(
+                    policy, trace["seed"], delivery, n, trace["outage_ms"] - now()
+                )
+            else:
+                wait = finite(trace["seed"], delivery, n)
+                if wait is None:
+                    db.execute(
+                        "INSERT INTO exhausted VALUES (%s,%s,%s,%s)",
+                        (pid, delivery, n, now()),
+                    )
+                    again = False
+                else:
+                    due_next = now() + wait
         db.execute(
             """UPDATE inbox SET done=%s,tries=tries+1,due=coalesce(%s,due)
                        WHERE id=%s""",
