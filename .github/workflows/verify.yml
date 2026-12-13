@@ -29,3 +29,22 @@ jobs:
       - run: ruff check lab tools && ruff format --check lab tools
       - run: python -m unittest discover -s lab -v
       - run: python tools/regression.py
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.20.0'
+      - name: Build workbench
+        working-directory: web
+        run: |
+          npm ci
+          npx prettier --check src tests index.html playwright.config.ts
+          npm run build
+          npx playwright install --with-deps chromium --only-shell
+      - name: Verify replay with disposable evidence
+        env:
+          FLOWFORGE_TEST_RUN: browser-ci
+        run: |
+          python lab/trials.py browser-ci > /dev/null
+          python lab/export.py browser-ci > /dev/null
+          cd web
+          npm test
+          npm run test:browser

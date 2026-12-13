@@ -1,0 +1,29 @@
+{
+  "name": "flowforge-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build",
+    "dev": "npm run build && python ../lab/workbench.py --watch",
+    "serve": "python ../lab/workbench.py",
+    "test": "node --experimental-strip-types --test tests/data.test.ts",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

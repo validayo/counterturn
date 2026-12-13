@@ -46,6 +46,11 @@ REQUIRED = BASE | frozenset(
 REQUIRED |= frozenset("""lab/workbench.py lab/test_workbench.py""".split())
 
 
+REQUIRED |= frozenset(
+    """web/index.html web/package.json web/package-lock.json web/tsconfig.json web/playwright.config.ts web/src/data.ts web/src/player.tsx web/src/execution.tsx web/src/analysis.tsx web/src/failures.tsx web/src/main.tsx web/src/style.css web/tests/data.test.ts web/tests/workbench.spec.ts""".split()
+)
+
+
 def publishable(path):
     return path in REQUIRED
 
