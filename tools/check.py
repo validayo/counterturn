@@ -43,6 +43,9 @@ REQUIRED = BASE | frozenset(
 )
 
 
+REQUIRED |= frozenset("""lab/workbench.py lab/test_workbench.py""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 
