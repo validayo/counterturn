@@ -45,9 +45,9 @@ class ScenarioTests(unittest.TestCase):
                 }:
                     frozen = json.loads(json.dumps(resume(origin, stop=at)))
                     before = deepcopy(frozen)
-                    self.assertEqual(
-                        digest(resume(frozen, change=c["retry"])), digest(expected)
-                    )
+                    unchanged = resume(frozen, change=c["retry"])
+                    self.assertEqual(unchanged, expected)
+                    self.assertEqual(digest(unchanged), digest(expected))
                     alt = resume(
                         frozen, change=dict(policy="backoff", budget=4, delay=20)
                     )

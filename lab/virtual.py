@@ -76,6 +76,8 @@ def resume(saved, *, stop=None, change=None):
         snap["strategy"] = restore(change)
     treatment = snap["strategy"]
     trace, policy, state = snap["trace"], snap["policy"], snap["state"]
+    # JSON encodes the immutable deposit pairs as arrays.
+    state["accepted"] = [tuple(pair) for pair in state["accepted"]]
     queue = Calendar(tuple(item) for item in snap["queue"])
     jobs = {j["id"]: j for j in trace["jobs"]}
     senior = {}
