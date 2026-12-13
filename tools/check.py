@@ -86,6 +86,12 @@ REQUIRED |= frozenset("""lab/test_accounting.py""".split())
 REQUIRED |= frozenset("""lab/finite.py lab/test_finite.py""".split())
 
 
+REQUIRED |= frozenset("""lab/inventory.py""".split())
+
+
+REQUIRED |= frozenset("""lab/inventory_sql.py lab/test_inventory.py""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

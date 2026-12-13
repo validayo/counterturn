@@ -10,15 +10,24 @@ AXES = ("workers", "policy", "delay", "budget")
 
 
 def choices(grid):
-    if type(grid) is not dict or grid.keys() != set(AXES):
+    return enumerate_grid(
+        grid,
+        AXES,
+        dict(workers=(1, 8), delay=(1, 60), budget=(0, 5)),
+        {"policy": ("fixed", "backoff", "jitter")},
+    )
+
+
+def enumerate_grid(grid, axes, limits, enums):
+    if type(grid) is not dict or grid.keys() != set(axes):
         raise ValueError("Grid axes")
-    limits = dict(workers=(1, 8), delay=(1, 60), budget=(0, 5))
+
     for axis, values in grid.items():
         if type(values) is not list or not 1 <= len(values) <= MAX_CANDIDATES:
             raise ValueError("Grid size")
         for value in values:
-            if axis == "policy":
-                if value not in ("fixed", "backoff", "jitter"):
+            if axis in enums:
+                if value not in enums[axis]:
                     raise ValueError(axis)
             else:
                 lo, hi = limits[axis]
@@ -28,7 +37,7 @@ def choices(grid):
             raise ValueError("Duplicate value")
     if prod(map(len, grid.values())) > MAX_CANDIDATES:
         raise ValueError("Candidate limit")
-    return list(product(*(sorted(grid[key]) for key in AXES)))
+    return list(product(*(sorted(grid[key]) for key in axes)))
 
 
 def summarize(result, parent, config, constraints=None):

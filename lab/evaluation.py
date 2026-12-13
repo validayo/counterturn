@@ -6,6 +6,7 @@ from statistics import mean
 from math import isfinite
 import random
 from contracts import audit
+from engine import worker_time
 from model import percentile
 from workloads import HOLDOUT, POLICIES, CAPACITIES
 
@@ -148,10 +149,7 @@ def measure(trace, run, w):
     )
     if "capacity" in run:
         changes = result["capacity"] = run["capacity"]
-        area = sum(
-            (b[0] - a[0]) * a[2]
-            for a, b in zip(changes, changes[1:] + [[duration]], strict=True)
-        )
+        area = worker_time(changes, duration)
         metrics.update(
             capacity_ms=area,
             peak_workers=max(row[2] for row in changes),

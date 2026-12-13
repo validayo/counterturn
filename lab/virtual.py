@@ -2,7 +2,7 @@
 
 import random
 
-from engine import Calendar, restore
+from engine import Calendar, restore, resize_pool, finish_worker
 from workloads import deliveries, delay
 
 
@@ -96,25 +96,7 @@ def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
     done = {i for i, *_ in state["ledger"]}
     cut = snap["cut"]
     now = snap["now"]
-    capacity = snap.get("capacity")
-    target = capacity[-1][1] if capacity else len(idle) + len(busy)
-    if workers is not None:
-        if (
-            treatment is None
-            or not now
-            or type(workers) is not int
-            or not 1 <= workers <= 8
-        ):
-            raise ValueError("Invalid capacity intervention")
-        if target != workers:
-            if capacity is None:
-                capacity = snap["capacity"] = [[0, target, target]]
-            occupied = {event[2] for event in busy}
-            idle[:] = [i for i in idle if i < workers]
-            idle.extend(i for i in range(target, workers) if i not in occupied)
-            target = workers
-            capacity.append([now, target, len(idle) + len(busy)])
-            # A ready queue is considered at 'now' before any future completion.
+    target, capacity = resize_pool(snap, idle, busy, workers)
     exhausted = snap["exhausted"]
     limit = 4000 if treatment is None else 100000
     if horizon is not None:
@@ -150,14 +132,7 @@ def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
                 locks[slot] = finish
                 busy.schedule((finish, 2, w, task, start))
                 continue
-            if w < target:
-                idle.append(w)
-            else:
-                effective = len(idle) + len(busy)
-                if capacity[-1][0] == end:
-                    capacity[-1][2] = effective
-                else:
-                    capacity.append([end, target, effective])
+            finish_worker(w, idle, busy, target, capacity, end)
             crash = i == 0 and not cut and phase == 2 and trace["disconnect"] != "none"
             if crash:
                 cut = True
