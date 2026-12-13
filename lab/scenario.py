@@ -73,8 +73,65 @@ def scenario(c):
     )
 
 
+DEPTH = 4
+
+
+def freeze(source, at, parent=None, **decision):
+    if type(at) is not int or not source["now"] < at < 100000:
+        raise ValueError("Invalid boundary")
+    snap = json.loads(json.dumps(resume(source, stop=at, **decision)))
+    point = dict(
+        at=at,
+        id=digest(snap if parent is None else [parent, snap]),
+        active=len(snap["busy"]),
+        recorded=len(snap["events"]),
+        waiting=sum(item[0] <= at for item in snap["queue"]),
+        pending=len(snap["queue"]),
+        obligations=len(snap["state"]["outbox"]),
+    )
+    return snap, point
+
+
+def lineage(request, config, trace, source):
+    fields(
+        request,
+        {"version": (1, 1)},
+        {"config", "path"} | ({"at"} if "at" in request else set()),
+    )
+    path = request["path"]
+    if type(path) is not list or len(path) + int("at" in request) > DEPTH:
+        raise ValueError("Branch depth limit")
+    base = dict(workload=digest(trace), trace=trace)
+    result = dict(base, run=measure(trace, resume(source), config["workers"]))
+    result["id"] = digest(result)
+    decision = {}
+    for depth, step in enumerate(path):
+        fields(step, {"workers": (1, 8)}, {"parent", "at", "change", "checkpoint"})
+        if step["parent"] != result["id"]:
+            raise ValueError("Wrong parent")
+        source, point = freeze(
+            source, step["at"], result["id"] if depth else None, **decision
+        )
+        if step["checkpoint"] != point["id"]:
+            raise ValueError("Stale checkpoint")
+        decision = dict(change=strategy(step["change"]), workers=step["workers"])
+        raw = resume(source, **decision)
+        result = dict(
+            base, point=point, step=step, run=measure(trace, raw, config["workers"])
+        )
+        result["id"] = digest(result)
+    if "at" in request:
+        source, point = freeze(
+            source, request["at"], result["id"] if path else None, **decision
+        )
+        return dict(base, point=point, parent=result["id"])
+    return result
+
+
 def run(request):
-    if type(request) is not dict or set(request) not in (
+    if type(request) is not dict or "config" not in request:
+        raise ValueError("Unexpected request")
+    if "version" not in request and set(request) not in (
         {"config"},
         {"config", "at"},
         {"config", "at", "change", "checkpoint"},
@@ -90,27 +147,15 @@ def run(request):
         0,
         strategy=config["retry"],
     )
+    if "version" in request:
+        return lineage(request, config, trace, source)
     result = dict(workload=digest(trace), trace=trace)
     change = None
     if "at" in request:
-        at = request["at"]
-        if type(at) is not int or not 0 < at < 100000:
-            raise ValueError("Invalid boundary")
-        # Never trust a client-provided calendar, ledger or path.
-        source = json.loads(json.dumps(resume(source, stop=at)))
-        key = digest(source)
-        result["point"] = dict(
-            at=at,
-            id=key,
-            active=len(source["busy"]),
-            recorded=len(source["events"]),
-            waiting=sum(item[0] <= at for item in source["queue"]),
-            pending=len(source["queue"]),
-            obligations=len(source["state"]["outbox"]),
-        )
+        source, result["point"] = freeze(source, request["at"])
         if "change" not in request:
             return result
-        if request["checkpoint"] != key:
+        if request["checkpoint"] != result["point"]["id"]:
             raise ValueError("Stale checkpoint")
         change = strategy(request["change"])
     raw = resume(source, change=change)
