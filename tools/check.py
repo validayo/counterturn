@@ -29,6 +29,13 @@ patterns = {
 
 
 def inspect(name, blob):
+    # One historical SHA-256 fixture for the synthetic worker checkpoint.
+    if (
+        name == ".gitleaksignore"
+        and blob
+        != b"43528e6b7c20a8abc86e9813ca3bca15cb11a37b:lab/test_lineage.py:generic-api-key:44\n"
+    ):
+        return ["unexpected scanner exception"]
     if denied.search(name) or b"\0" in blob:
         return ["private name or binary"]
     text = blob.decode("utf-8")
@@ -68,6 +75,9 @@ REQUIRED |= frozenset(
 
 
 REQUIRED |= frozenset("""web/src/strategies.tsx""".split())
+
+
+REQUIRED |= {".gitleaksignore"}
 
 
 def publishable(path):

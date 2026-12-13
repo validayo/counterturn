@@ -39,17 +39,18 @@ class ContinuationTests(unittest.TestCase):
             run(base)["id"],
             "8c439adf7e4007bbe71f1617313418c28127a2012d29d8de94c7114573d9a269",
         )
-        key = run(dict(base, at=17))["point"]["id"]
+        checkpoint_id = run(dict(base, at=17))["point"]["id"]
         self.assertEqual(
-            key, "187fa723bef339cb8d65498670a5c8bc0171ef4a18f655d7bfc7cc064342e6a4"
+            checkpoint_id,
+            "187fa723bef339cb8d65498670a5c8bc0171ef4a18f655d7bfc7cc064342e6a4",
         )
-        for budget, key2, missing in [
+        for budget, expected_id, missing in [
             (4, "1973879a14c27d31e6006a9d25aa84674b25751dfc440c31dad192a0cc09f703", 0),
             (0, "d4b6017243e7011b0b05018ed9c3c80cebdc3c17b4a500ccee065e13502618be", 12),
         ]:
             change = dict(ALT, budget=budget)
-            old = run(dict(base, at=17, checkpoint=key, change=change))
-            self.assertEqual(old["id"], key2)
+            old = run(dict(base, at=17, checkpoint=checkpoint_id, change=change))
+            self.assertEqual(old["id"], expected_id)
             self.assertEqual(len(old["run"]["metrics"]["unresolved"]), missing)
             self.assertEqual(
                 old["run"],
