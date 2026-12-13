@@ -321,11 +321,12 @@ export function parseExperiment(raw: string): Experiment {
     throw Error("Cannot read JSON. Select a version 1 experiment export.");
   }
   if (
-    x?.schema !== "flowforge.experiment/1" ||
+    (x?.schema !== "counterturn.experiment/1" &&
+      x?.schema !== "flowforge.experiment/1") ||
     x.domain !== "deposit-reconciliation"
   )
     throw Error(
-      "Unsupported export. Expected flowforge.experiment/1 for deposit reconciliation.",
+      "Unsupported export. Expected a Counterturn v1 experiment for deposit reconciliation.",
     );
   try {
     requireValid(

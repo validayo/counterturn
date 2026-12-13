@@ -122,7 +122,7 @@ class Tests(unittest.TestCase):
         # Separate SQLite sessions share an ephemeral DB. Force both reads before either write.
         # Serialize writes explicitly to isolate the stale read from DB lock scheduling.
         for guard in (False, True):
-            uri = "file:flowforge_race?mode=memory&cache=shared"
+            uri = "file:counterturn_race?mode=memory&cache=shared"
             owner = Database(guard)
             keep = sqlite3.connect(uri, uri=True)
             try:

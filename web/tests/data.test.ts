@@ -11,13 +11,22 @@ import {
   type Experiment,
 } from "../src/data.ts";
 
-const name = process.env.FLOWFORGE_TEST_RUN ?? "durable-01";
+const name = process.env.COUNTERTURN_TEST_RUN ?? "durable-01";
 const raw = readFileSync(
   "../.local/evidence/" + name + "/experiment-v1.json",
   "utf8",
 );
 const x = parseExperiment(raw);
 const a = x.branches[0].executions.observed;
+test("version one archives retain the same experiment identity under both names", () => {
+  const current = { ...x, schema: "counterturn.experiment/1" };
+  const legacy = { ...x, schema: "flowforge.experiment/1" };
+  for (const exportData of [current, legacy]) {
+    const loaded = parseExperiment(JSON.stringify(exportData));
+    assert.equal(loaded.id, x.id);
+    assert.deepEqual(loaded.branches, x.branches);
+  }
+});
 test("every execution reconstructs its recorded terminal ledger and queue", () => {
   for (const b of x.branches)
     for (const k of keys) {

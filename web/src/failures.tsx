@@ -169,8 +169,9 @@ function CaseView({
             Checkpoint at {pair.fork} ms
           </h3>
           <p>
-            Seed 0 · {trace.jobs.length} payments · {before.policy.workers}{" "}
-            workers
+            Seed 0 · {trace.jobs.length}{" "}
+            {trace.jobs.length === 1 ? "payment" : "payments"} ·{" "}
+            {before.policy.workers} workers
           </p>
           <p>
             {retry

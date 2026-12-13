@@ -119,12 +119,7 @@ function App() {
   return (
     <div className={light ? "app light" : "app"}>
       <header>
-        <div className="brand">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor">
-            <path d="M1 9 7 2h21l-6 7zm0 9 6-7h15l-6 7zm0 9 6-7h7l-6 7z" />
-          </svg>
-          FlowForge
-        </div>
+        <div className="brand">Counterturn</div>
         <nav>
           {views.map((v, i) => {
             const Icon = icons[i];
@@ -365,8 +360,8 @@ function App() {
         <section className="empty">
           <h2>{busy ? "Reading evidence…" : "Open a local experiment"}</h2>
           <p>
-            Import a flowforge.experiment/1 JSON file up to 16 MiB. Files stay
-            in this browser.
+            Import a Counterturn v1 experiment JSON file up to 16 MiB. Files
+            stay in this browser.
           </p>
           <button
             className="solid"

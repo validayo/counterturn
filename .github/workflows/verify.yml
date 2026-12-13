@@ -41,7 +41,7 @@ jobs:
           npx playwright install --with-deps chromium --only-shell
       - name: Verify replay with disposable evidence
         env:
-          FLOWFORGE_TEST_RUN: browser-ci
+          COUNTERTURN_TEST_RUN: browser-ci
         run: |
           python lab/trials.py browser-ci > /dev/null
           python lab/export.py browser-ci > /dev/null

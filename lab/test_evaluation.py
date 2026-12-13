@@ -1,5 +1,8 @@
 from copy import deepcopy
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from export import write_export
 from evaluation import decide, measure
 from trials import grid, predict
 from virtual import checkpoint, simulate
@@ -8,6 +11,22 @@ from workloads import cohort
 
 
 class PredictionTests(unittest.TestCase):
+    def test_legacy_export_is_verified_without_overwrite(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "experiment-v1.json"
+            current = dict(
+                schema="counterturn.experiment/1", id="example", slots={0: (1, 2)}
+            )
+            self.assertEqual(write_export(path, current), current)
+            archived = b'{"schema":"flowforge.experiment/1","id":"example","slots":{"0":[1,2]}}'
+            path.write_bytes(archived)
+            self.assertEqual(
+                write_export(path, current)["schema"], "flowforge.experiment/1"
+            )
+            with self.assertRaises(ValueError):
+                write_export(path, dict(current, id="different"))
+            self.assertEqual(path.read_bytes(), archived)
+
     def test_restore_and_causality(self):
         trace = cohort(401)
         saved = checkpoint(trace)

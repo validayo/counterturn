@@ -7,12 +7,14 @@ const evidence = async (p: Page) =>
   parseExperiment(
     await (
       await p.request.get(
-        "/api/run/" + (process.env.FLOWFORGE_TEST_RUN ?? "durable-01"),
+        "/api/run/" + (process.env.COUNTERTURN_TEST_RUN ?? "durable-01"),
       )
     ).text(),
   );
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
+  await expect(page).toHaveTitle(/Counterturn/);
+  await expect(page.locator(".brand")).toHaveText("Counterturn");
   await expect(page.locator(".workspace")).toBeVisible();
 });
 test("navigate by event, follow the recorded parent and inspect dispositions", async ({
