@@ -39,7 +39,7 @@ BASE = frozenset(
     """.gitattributes .gitignore .githooks/pre-commit .githooks/pre-push .github/workflows/verify.yml lab/benchmark.py lab/model.py lab/reference.py lab/replay.py lab/sensitivity.py lab/test_lab.py tools/check.py tools/regression.py""".split()
 )
 REQUIRED = BASE | frozenset(
-    """lab/cluster.py lab/contracts.py lab/workloads.py lab/merchant.py lab/merchant.sql lab/test_merchant.py requirements.txt""".split()
+    """lab/cluster.py lab/contracts.py lab/workloads.py lab/merchant.py lab/merchant.sql lab/test_merchant.py requirements.txt lab/engine.py lab/virtual.py lab/trials.py lab/test_virtual.py""".split()
 )
 
 

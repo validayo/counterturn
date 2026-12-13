@@ -1,10 +1,9 @@
 """Deterministic synthetic booking model. All times are integer milliseconds."""
 
 from collections import Counter, deque
-from copy import deepcopy
+from engine import Calendar, restore
 from dataclasses import dataclass, asdict
 from hashlib import sha256
-import heapq
 import json
 import math
 import random
@@ -86,7 +85,7 @@ class Run:
         if not self.jobs or len(self.jobs) != len(trace["jobs"]):
             raise ValueError("Need distinct accepted payments")
         self.now = self.seq = self.busy = self.work = self.peak = 0
-        self.events, self.log, self.rows, self.fault_times = [], [], [], []
+        self.events, self.log, self.rows, self.fault_times = Calendar(), [], [], []
         self.queue, self.first, self.owners = deque(), {}, {}
         self.attempts = self.retries = self.deliveries = 0
         for pid, j in self.jobs.items():
@@ -100,8 +99,7 @@ class Run:
 
     def schedule(self, when, kind, pid, n, parent, snapshot=None):
         self.seq += 1
-        heapq.heappush(
-            self.events,
+        self.events.schedule(
             (when, int(kind == "finish"), self.seq, kind, pid, n, parent, snapshot),
         )
 
@@ -165,7 +163,7 @@ class Run:
         if until is not None and until < self.now:
             raise ValueError("Restore a checkpoint to go backwards")
         while self.events and (until is None or self.events[0][0] <= until):
-            self.now, _, _, kind, pid, n, parent, snapshot = heapq.heappop(self.events)
+            self.now, _, _, kind, pid, n, parent, snapshot = self.events.take()
             if kind == "finish":
                 self.finish(pid, n, parent, snapshot)
             else:
@@ -178,7 +176,7 @@ class Run:
         return self
 
     def branch(self, policy):
-        child = deepcopy(self)
+        child = restore(self)
         child.policy = policy
         child.dispatch()  # in-flight jobs are never preempted
         return child
