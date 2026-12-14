@@ -1,3 +1,4 @@
+import { useViewState } from "./ui";
 import { memo, useState, useRef, useLayoutEffect, useMemo } from "react";
 import {
   Boxes,
@@ -141,6 +142,8 @@ function Network({
         transform={"translate(" + x + "," + (mid - h / 2) + ")"}
         className={"node " + kind + (on ? " chosen" : "")}
         role="button"
+        aria-label={title + " · " + sub}
+        aria-pressed={on}
         tabIndex={0}
         onClick={click}
         onKeyDown={(e) => {
@@ -182,7 +185,7 @@ function Network({
     );
   }
   return (
-    <div className="map">
+    <div className="map" role="group" aria-label="Services">
       <div className="compact">
         <button onClick={() => inspect("Queue")}>
           <Layers />
@@ -454,7 +457,15 @@ function Inspector({
   pick,
   tab,
   set,
-}: { w: Trace; tab: string; set: (v: string) => void } & GraphProps) {
+  large,
+  resize,
+}: {
+  large: boolean;
+  resize: (v: boolean) => void;
+  w: Trace;
+  tab: string;
+  set: (v: string) => void;
+} & GraphProps) {
   const s = snapshot(r, t),
     p = e && w.jobs.find((j) => j.id === e.pid),
     m = r.metrics;
@@ -511,14 +522,26 @@ function Inspector({
 
   const start = Math.min(offset, Math.floor((list.length - 1) / 100) * 100);
   return (
-    <aside>
+    <aside aria-label="Execution inspector" id="inspector" tabIndex={-1}>
       <div className="panelhead">
         <PanelRight />
         Inspector
         <span className="grow" />
         <code>{r.events.length} events</code>
+        <button
+          className="resize"
+          onClick={() => resize(!large)}
+          aria-pressed={large}
+          aria-label="Wide inspector"
+          title="Use wide inspector"
+        >
+          Wide
+        </button>
+        <a href="#timeline" className="jumpLink">
+          Timeline ↑
+        </a>
       </div>
-      <div className="tabs">
+      <div className="tabs" role="group" aria-label="Inspection view">
         {["Details", "Events", "Payments"].map((v) => (
           <button
             key={v}
@@ -532,7 +555,13 @@ function Inspector({
           </button>
         ))}
       </div>
-      <div className="inspectorContent" ref={scroll}>
+      <div
+        className="inspectorContent"
+        ref={scroll}
+        tabIndex={0}
+        role="region"
+        aria-label={tab + " inspection"}
+      >
         {component ? (
           <section>
             <h3>
@@ -675,8 +704,12 @@ function Inspector({
               </>
             ) : (
               <section>
-                Start playback, drag the time ruler or choose an event. Use
-                Guide to follow recorded failures and refunds.
+                <h3>Inspect an execution</h3>
+                <p>
+                  Press Play or use the arrow keys to step through events.
+                  Select a payment to follow its retries and disposition.
+                </p>
+                <p>Choose Guide on the timeline for a short investigation.</p>
               </section>
             )}
             <section className="finalAudit">
@@ -823,7 +856,7 @@ function PlaybackTools({
     pick(selected);
   };
   return (
-    <div className="playtools">
+    <div className="playtools" role="group" aria-label="Timeline tools">
       <div className="zoom">
         <button
           title="Zoom out"
@@ -880,7 +913,7 @@ function PlaybackTools({
         onChange={(e) => pick(r.events[+e.target.value])}
       >
         <option disabled value={-1}>
-          Event list
+          Select event
         </option>
         {r.events
           .filter((v) => filter < 0 || v.pid === filter)
@@ -964,12 +997,14 @@ export function Execution({
   checkpoint?: (t: number) => void;
   scopeId: string;
 }) {
+  const [large, resize] = useViewState("large", false);
+  const [compact, collapse] = useViewState("collapsed", false);
   const end = r.metrics.elapsed;
-  const [tab, set] = useState("Details"),
-    [index, J] = useState<number | null>(null);
-  const [filter, F] = useState(-1),
-    [zoom, Z] = useState(1),
-    [guideStep, G] = useState(0);
+  const [tab, set] = useViewState("tab", "Details"),
+    [index, J] = useViewState<number | null>("event", null);
+  const [filter, F] = useViewState("payment", -1),
+    [zoom, Z] = useViewState("zoom", 1),
+    [guideStep, G] = useViewState("clue", 0);
   const plot = useRef<HTMLDivElement>(null);
   const markKey = "counterturn:bookmarks:" + scopeId;
   const [marks, save] = useState<number[]>(() => {
@@ -1094,11 +1129,24 @@ export function Execution({
       host.scrollTop = Math.max(0, lane.offsetTop - 34);
   }, [selected, zoom, time, playing]);
   return (
-    <div className={"workspace" + (panel ? "" : " wide")}>
+    <div
+      className={
+        "workspace" +
+        (panel ? (large ? " large" : "") : " wide") +
+        (compact ? " collapsed" : "")
+      }
+    >
       <div className="canvas">
         <div className="panelhead">
           <GitBranch />
-          Service topology
+          <button
+            className="topologyToggle"
+            aria-expanded={!compact}
+            onClick={() => collapse(!compact)}
+          >
+            Service topology{" "}
+            <span aria-hidden="true">{compact ? "＋" : "−"}</span>
+          </button>
           <span className="grow" />
           <span
             className="hint"
@@ -1119,14 +1167,16 @@ export function Execution({
                   : "Lock released"}
           </span>
         </div>
-        <Network
-          {...props}
-          inspect={(v) => {
-            open();
-            set(v);
-          }}
-        />
-        <div className="strip">
+        {!compact && (
+          <Network
+            {...props}
+            inspect={(v) => {
+              open();
+              set(v);
+            }}
+          />
+        )}
+        <div className="strip" role="group" aria-label="Current payment state">
           <strong>Now · {stamp(time)}</strong>
           {[
             ["Waiting", s.waiting],
@@ -1139,9 +1189,14 @@ export function Execution({
             </span>
           ))}
         </div>
-        <div className="panelhead timehead">
+        <div className="panelhead timehead" id="timeline" tabIndex={-1}>
           <Timer />
-          Timeline
+          Timeline{" "}
+          {panel && (
+            <a className="jumpLink" href="#inspector">
+              Inspector ↓
+            </a>
+          )}
           <span className="grow" />
           {transport}
         </div>
@@ -1173,7 +1228,13 @@ export function Execution({
             <button onClick={() => G(0)}>Close</button>
           </div>
         )}
-        <div ref={plot} className="plot">
+        <div
+          ref={plot}
+          className="plot"
+          role="region"
+          aria-label="Timeline lanes"
+          tabIndex={0}
+        >
           <Timeline {...props} end={end} slider={slider} />
         </div>
         <div className="legend">
@@ -1198,7 +1259,16 @@ export function Execution({
           <span>ms · 1× = 20 ms/s</span>
         </div>
       </div>
-      {panel && <Inspector {...props} w={w} tab={tab} set={set} />}
+      {panel && (
+        <Inspector
+          large={large}
+          resize={resize}
+          {...props}
+          w={w}
+          tab={tab}
+          set={set}
+        />
+      )}
     </div>
   );
 }

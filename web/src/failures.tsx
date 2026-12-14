@@ -1,3 +1,4 @@
+import { Session, useViewState } from "./ui";
 import { useEffect, useState } from "react";
 import { AlertTriangle, GitFork, ArrowUpLeft } from "lucide-react";
 import { pid, stamp } from "./data";
@@ -49,7 +50,7 @@ function describe(e: RecordEvent) {
 }
 export function Failures() {
   const [all, A] = useState<Cases>(),
-    [key, K] = useState<"double" | "retry" | "original">("double"),
+    [key, K] = useViewState<"double" | "retry" | "original">("case", "double"),
     [error, E] = useState(false);
   useEffect(() => {
     fetch("/api/cases")
@@ -60,7 +61,7 @@ export function Failures() {
   return (
     <main>
       <div className="toolbar">
-        <div className="tabs">
+        <div className="tabs" role="group" aria-label="Failure witness">
           {(["double", "retry", "original"] as const).map((k, i) => (
             <button key={k} aria-pressed={key === k} onClick={() => K(k)}>
               {["Double booking", "Retry exhaustion", "Full retry workload"][i]}
@@ -71,14 +72,16 @@ export function Failures() {
         <span className="hint">Stage 1 · Engine replay · Virtual time</span>
       </div>
       {all ? (
-        <CaseView
-          key={key}
-          pair={all[key]}
-          retry={key !== "double"}
-          target={all.target}
-        />
+        <Session key={key} owner={Failures} scope={key}>
+          <CaseView
+            key={key}
+            pair={all[key]}
+            retry={key !== "double"}
+            target={all.target}
+          />
+        </Session>
       ) : (
-        <section>
+        <section role="status">
           {error ? "Case data unavailable." : "Loading witnesses…"}
         </section>
       )}
@@ -99,8 +102,8 @@ function CaseView({
   const sched = before.events.filter(filter),
     fixed = after.events.filter(filter),
     failure = sched.at(-1)!;
-  const [right, H] = useState<number | null>(null);
-  const [focused, F] = useState<number | null>(failure.i);
+  const [right, H] = useViewState<number | null>("right", null);
+  const [focused, F] = useViewState<number | null>("left", failure.i);
   const end = Math.max(failure.t, fixed.at(-1)!.t);
   function step(d: number) {
     H(null);
@@ -365,7 +368,16 @@ function Sequence({
                   )}
                   <button
                     title={"#" + e.i + " · " + describe(e) + " · " + stamp(e.t)}
-                    aria-label={"Inspect event " + e.i + " at " + e.t + " ms"}
+                    aria-label={
+                      pid(e.pid) +
+                      " · " +
+                      describe(e) +
+                      " · event " +
+                      e.i +
+                      " at " +
+                      e.t +
+                      " ms"
+                    }
                     aria-pressed={e === current}
                     className={
                       (e.kind === "timeout" || (e === writes[1] && conflict)

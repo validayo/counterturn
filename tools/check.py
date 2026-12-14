@@ -54,7 +54,9 @@ REQUIRED |= frozenset(
 REQUIRED |= frozenset("""lab/scenario.py lab/test_scenario.py""".split())
 
 
-REQUIRED |= frozenset("""web/src/designer.tsx web/src/refine.css""".split())
+REQUIRED |= frozenset(
+    """web/src/designer.tsx web/src/tokens.css web/src/ui.tsx""".split()
+)
 
 
 def publishable(path):
@@ -62,14 +64,25 @@ def publishable(path):
 
 
 def check_tree(revision):
-    paths = (
-        git("ls-tree", "-r", "--name-only", "-z", revision).decode().split("\0")[:-1]
-    )
-    if not BASE.issubset(paths) or not set(paths).issubset(REQUIRED):
-        sys.exit("Unreviewed file set in outgoing history")
-    for name in paths:
-        if not publishable(name) or inspect(name, git("show", f"{revision}:{name}")):
+    # A new branch includes previously published ancestors. Retired files
+    # must match their reviewed blob exactly and still pass content checks.
+    retired = {"web/src/refine.css": "361dbad408435eda4d821cd362152bf653c222d6"}
+    paths = set()
+    for entry in git("ls-tree", "-r", "-z", revision).split(b"\0")[:-1]:
+        meta, name = entry.decode().split("\t", 1)
+        mode, kind, oid = meta.split()
+        paths.add(name)
+        if (
+            kind != "blob"
+            or mode not in ("100644", "100755")
+            or not (
+                publishable(name) or (mode == "100644" and retired.get(name) == oid)
+            )
+            or inspect(name, git("cat-file", "blob", oid))
+        ):
             sys.exit("Blocked unsafe commit path: " + name)
+    if not BASE.issubset(paths):
+        sys.exit("Missing required files in outgoing history")
 
 
 def outgoing():

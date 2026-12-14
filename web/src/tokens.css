@@ -1,0 +1,78 @@
+/* Shared role tokens. Breakpoint groups live together in style.css. */
+:root {
+  --sans: "Inter Variable", sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+  --small: 0.75rem;
+  --body: 0.8125rem;
+  --label: 0.875rem;
+  --heading: 1rem;
+  --title: 1.125rem;
+  --s1: 0.25rem;
+  --s2: 0.5rem;
+  --s3: 0.75rem;
+  --s4: 1rem;
+  --s5: 1.25rem;
+  --s6: 1.5rem;
+  --radius: 5px;
+  --radius-panel: 8px;
+  --target: 2rem;
+  --field: 2.25rem;
+  --rail: 9.75rem;
+  --motion: 110ms ease-out;
+  --ring: 2px;
+}
+.app {
+  color-scheme: dark;
+  --bg: #101419;
+  --panel: #171c23;
+  --soft: #202731;
+  --line: #2d3642;
+  --line2: #69798c;
+  --text: #ecf1f7;
+  --muted: #b2bece;
+  --faint: #98a9bd;
+  --gray: #aebacd;
+  --dots: #293340;
+  --mint: #5ee2c1;
+  --blue: #83c6ff;
+  --amber: #ffc170;
+  --red: #ff9393;
+  --violet: #c5acff;
+  --accent: #092820;
+  --focus: #95ccff;
+  --selected: color-mix(in srgb, var(--mint) 10%, var(--panel));
+  --hover: color-mix(in srgb, var(--text) 7%, var(--panel));
+  --success: var(--mint);
+  --warning: var(--amber);
+  --danger: var(--red);
+  --neutral: var(--muted);
+  --observed: var(--blue);
+  --simulated: var(--violet);
+  --baseline: var(--mint);
+  --alternative: var(--violet);
+}
+.app.light {
+  color-scheme: light;
+  --bg: #f7f9fb;
+  --panel: #fff;
+  --soft: #eef2f6;
+  --line: #d6dfe8;
+  --line2: #798695;
+  --text: #162434;
+  --muted: #45586c;
+  --faint: #55667a;
+  --gray: #4b5c70;
+  --dots: #d5dee7;
+  --mint: #00634f;
+  --blue: #104e9a;
+  --amber: #784400;
+  --red: #a52a34;
+  --violet: #5e32b2;
+  --accent: #fff;
+  --focus: #005ac1;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0s;
+  }
+}

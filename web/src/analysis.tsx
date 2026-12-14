@@ -1,4 +1,5 @@
-import { useState, useMemo } from "react";
+import { Session, useViewState } from "./ui";
+import { useMemo } from "react";
 import {
   GitFork,
   ArrowRight,
@@ -52,7 +53,8 @@ export function Compare({
   w: Trace;
   choose: (id: string) => void;
 }) {
-  const [other, O] = useState(
+  const [other, O] = useViewState<string | undefined>(
+    "alternative",
     same.find((q) => q.workers === b.workers && q.policy !== b.policy)?.id,
   );
   const alt =
@@ -69,7 +71,8 @@ export function Compare({
   }
   return (
     <div className="compare">
-      <div className="tree">
+      <details className="tree">
+        <summary>Matched branches · {same.length} choices</summary>
         <h2>
           <GitFork />
           Matched workload
@@ -96,13 +99,15 @@ export function Compare({
           Choose a branch for B. Each replay starts from the same initial
           checkpoint. Use Design to branch a synthetic run.
         </p>
-      </div>
+      </details>
       <div className="pair">
         <div className="duo">
           {[b, alt].map((q, i) => (
             <section key={i}>
               <label>
-                <b className={i ? "violet" : "mint"}>{i ? "B" : "A"}</b>
+                <b className={i ? "alternative" : "baseline"}>
+                  {i ? "B" : "A"}
+                </b>
                 <select
                   aria-label={i ? "Alternative" : "Baseline"}
                   value={q.id}
@@ -124,12 +129,14 @@ export function Compare({
             </section>
           ))}
         </div>
-        <Comparison
-          key={b.id + alt.id}
-          a={b.executions[mode]}
-          z={alt.executions[mode]}
-          workers={[b.workers, alt.workers]}
-        />
+        <Session key={b.id + alt.id} owner={b.executions[mode]} scope={alt.id}>
+          <Comparison
+            key={b.id + alt.id}
+            a={b.executions[mode]}
+            z={alt.executions[mode]}
+            workers={[b.workers, alt.workers]}
+          />
+        </Session>
         {[alt, b].some((v) => v.policy === "aware") && (
           <div className="note">{warning}</div>
         )}
@@ -165,7 +172,7 @@ export function Comparison({
     at ?? timing?.at ?? 0,
     (d): number => nearest(times, time, d, end),
   );
-  const [expanded, expand] = useState(false);
+  const [expanded, expand] = useViewState("stack", false);
   const metrics = [a.metrics, z.metrics];
   const affected = Array.from(
     new Set([
@@ -181,12 +188,61 @@ export function Comparison({
     value == null ? "∅" : pid(value);
   return (
     <>
+      <div className="impact">
+        <strong>Final outcomes</strong>
+        <span>
+          {metrics[1].reconciled - metrics[0].reconciled === 0
+            ? "Same number reconciled"
+            : Math.abs(metrics[1].reconciled - metrics[0].reconciled) +
+              (metrics[1].reconciled > metrics[0].reconciled
+                ? " more"
+                : " fewer") +
+              " reconciled in B"}{" "}
+          ·{" "}
+          {affected.length
+            ? affected.length +
+              " changed slot " +
+              (affected.length === 1 ? "winner" : "winners")
+            : "Same slot winners"}
+        </span>
+      </div>
+      <div className="outcomes">
+        {metrics.map((m, i) => (
+          <div key={i}>
+            <b className={i ? "violet" : "mint"}>
+              {i ? "B" : "A"} · {status(m)}
+            </b>
+            <span>
+              {m.reconciled} reconciled · {m.unresolved.length} unresolved{" "}
+              {m.unresolved.map(pid).join(", ")}
+            </span>
+            <span>
+              {m.confirmed} confirmed · {m.settled} settled
+            </span>
+            <span>
+              {m.unresolved.length
+                ? "Incomplete recovery"
+                : [a, z][i].release === 0
+                  ? "No outage"
+                  : m.elapsed < [a, z][i].release
+                    ? "Finished before release"
+                    : stamp(m.recovery) + " recovery"}{" "}
+              · {fmt(m.amplification, 2)}× attempts · {fmt(100 * m.utilization)}
+              % busy
+            </span>
+          </div>
+        ))}
+      </div>
       <div className="synced">
         <span>
           <GitFork />
           Synchronized replay
         </span>
-        <button aria-pressed={expanded} onClick={() => expand(!expanded)}>
+        <button
+          className="stackControl"
+          aria-pressed={expanded}
+          onClick={() => expand(!expanded)}
+        >
           {expanded ? "Side by side" : "Stack lanes"}
         </button>
         {transport}
@@ -243,6 +299,24 @@ export function Comparison({
           const s = snapshot(r, time);
           return (
             <div key={i}>
+              <label className="pickCompare">
+                <b>{i ? "B" : "A"}</b>
+                <select
+                  aria-label={i ? "Inspect B event" : "Inspect A event"}
+                  value=""
+                  onChange={(ev) => seek(r.events[+ev.target.value].end)}
+                >
+                  <option value="" disabled>
+                    Jump to completion
+                  </option>
+                  {r.events.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      #{e.id} · {pid(e.pid)} · {actions[e.action]} ·{" "}
+                      {stamp(e.end)}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <Timeline
                 r={r}
                 n={workers[i]}
@@ -260,33 +334,6 @@ export function Comparison({
             </div>
           );
         })}
-      </div>
-      <div className="outcomes">
-        {metrics.map((m, i) => (
-          <div key={i}>
-            <b className={i ? "violet" : "mint"}>
-              {i ? "B" : "A"} · {status(m)}
-            </b>
-            <span>
-              {m.reconciled} reconciled · {m.unresolved.length} unresolved{" "}
-              {m.unresolved.map(pid).join(", ")}
-            </span>
-            <span>
-              {m.confirmed} confirmed · {m.settled} settled
-            </span>
-            <span>
-              {m.unresolved.length
-                ? "Incomplete recovery"
-                : [a, z][i].release === 0
-                  ? "No outage"
-                  : m.elapsed < [a, z][i].release
-                    ? "Finished before release"
-                    : stamp(m.recovery) + " recovery"}{" "}
-              · {fmt(m.amplification, 2)}× attempts · {fmt(100 * m.utilization)}
-              % busy
-            </span>
-          </div>
-        ))}
       </div>
       <section className="scroll">
         <h3>Recovery and allocation</h3>
@@ -317,7 +364,7 @@ export function Comparison({
         </p>
         <details className="metricsTable">
           <summary>Detailed metrics and deltas</summary>
-          <table>
+          <table aria-label="Final metrics and differences">
             <thead>
               <tr>
                 <th>Final outcome</th>
@@ -407,8 +454,8 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
       (b) => x.checkpoints[b.checkpoint].workload.rule === rule,
     ),
     cs = x.comparisons.filter((c) => c.rule === rule);
-  const [variant, V] = useState<Mode>("model"),
-    [sel, S] = useState(d.rankings.model[0] ?? tag(bs[0]));
+  const [variant, V] = useViewState<Mode>("sensitivity", "model"),
+    [sel, S] = useViewState("policy", d.rankings.model[0] ?? tag(bs[0]));
   const order = [...new Set([...d.rankings[variant], ...bs.map(tag)])];
   const rows = order.map((id) => {
     const batch = bs.filter((b) => tag(b) === id);
@@ -437,11 +484,13 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
   ).length;
   const failures = (candidate ? d.reasons[candidate] : [])
     .map((r) =>
-      r === "p95 error"
-        ? "Missing or >20% p95 error"
-        : r.startsWith("uncertain advantage")
-          ? "Uncertain advantage"
-          : r,
+      r === "not first in all rankings"
+        ? "Ranking changes across conditions"
+        : r === "p95 error"
+          ? "Missing or >20% p95 error"
+          : r.startsWith("uncertain advantage")
+            ? "Uncertain advantage"
+            : r,
     )
     .filter((v, i, all) => all.indexOf(v) === i);
   const intervals = Object.entries(d.differences).filter(
@@ -458,6 +507,30 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
             ? "Supported in sample · " + d.recommendation
             : "Recommendation withheld"}
         </span>
+      </div>
+      <div className="verdict">
+        <h2>
+          {d.recommendation
+            ? "Evidence supports " + d.recommendation + " in this sample"
+            : "Why the model cannot recommend a policy"}
+        </h2>
+        <p>
+          {!candidate
+            ? "No policy met the conditions for ranking."
+            : d.recommendation
+              ? "The result applies only to the tested conditions."
+              : failures.join(" · ") || "Insufficient independent evidence."}
+        </p>
+        <details>
+          <summary>What would support a recommendation?</summary>
+          <p>
+            A candidate must pass safety and progress checks, stay within
+            resource and recovery budgets, lead across sensitivity runs, keep
+            paired p95 errors at or below 20% and show a clear observed
+            advantage. Inspect each policy for its paired intervals and failed
+            checks.
+          </p>
+        </details>
       </div>
       <div className="credibility">
         <div>
@@ -484,10 +557,11 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
             {incomplete ? incomplete + " incomplete" : "Passed"}
           </b>
           <p>
-            {failures.join(" · ") ||
-              (d.recommendation
-                ? "Supported within this sample only"
-                : "No eligible nominal leader")}
+            {candidate && observed
+              ? candidate === observed
+                ? "The two leaders agree."
+                : "The model and independent study rank different policies first."
+              : "Rank evidence is incomplete."}
           </p>
         </div>
       </div>
@@ -532,8 +606,16 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
               time. Summary above uses the nominal model ({errors.length}{" "}
               defined errors).
             </p>
-            <div className="scroll">
-              <table className="ranking">
+            <div
+              className="scroll"
+              tabIndex={0}
+              role="region"
+              aria-label="Policy ranking table"
+            >
+              <table
+                className="ranking"
+                aria-label="Policy ranks in virtual and wall time"
+              >
                 <thead>
                   <tr>
                     <th>Policy · workers</th>
@@ -584,7 +666,7 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
           </section>
           <div className="note">{warning}</div>
         </div>
-        <aside>
+        <aside aria-label="Policy evidence">
           <section>
             <h2>
               <FlaskConical />
@@ -644,28 +726,30 @@ export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
             )}
           </section>
           <section>
-            <h3>Slot differences · nominal → observed</h3>
-            {batch.map((q) => {
-              const a = q.executions.model.metrics.winners,
-                z = q.executions.observed.metrics.winners,
-                c = cs.find((v) => v.id === q.id)!;
-              return (
-                <p key={q.id}>
-                  Seed {x.checkpoints[q.checkpoint].workload.seed} ·{" "}
-                  {c.slots
-                    .map(
-                      (i) =>
-                        "S" +
-                        i +
-                        " " +
-                        (a[i] == null ? "∅" : pid(a[i])) +
-                        " → " +
-                        (z[i] == null ? "∅" : pid(z[i])),
-                    )
-                    .join(", ") || "Matched"}
-                </p>
-              );
-            })}
+            <details>
+              <summary>Slot differences · nominal → observed</summary>
+              {batch.map((q) => {
+                const a = q.executions.model.metrics.winners,
+                  z = q.executions.observed.metrics.winners,
+                  c = cs.find((v) => v.id === q.id)!;
+                return (
+                  <p key={q.id}>
+                    Seed {x.checkpoints[q.checkpoint].workload.seed} ·{" "}
+                    {c.slots
+                      .map(
+                        (i) =>
+                          "S" +
+                          i +
+                          " " +
+                          (a[i] == null ? "∅" : pid(a[i])) +
+                          " → " +
+                          (z[i] == null ? "∅" : pid(z[i])),
+                      )
+                      .join(", ") || "Matched"}
+                  </p>
+                );
+              })}
+            </details>
           </section>
         </aside>
       </div>

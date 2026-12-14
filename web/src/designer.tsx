@@ -1,13 +1,13 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   GitFork,
-  PanelRight,
   Play,
   RotateCcw,
   Save,
   SlidersHorizontal,
   History,
 } from "lucide-react";
+import { Session, forget, InspectorToggle } from "./ui";
 import { Execution } from "./execution";
 import { Comparison } from "./analysis";
 import { stamp, status, type Run, type Trace } from "./data";
@@ -92,11 +92,15 @@ function NumberField({
   help: string;
   change: (v: number) => void;
 }) {
+  const id = useId();
+  const invalid = !Number.isInteger(v) || v < lo || v > hi;
   return (
     <label className="field">
       <span>{title}</span>
       <input
         type="number"
+        aria-invalid={invalid}
+        aria-describedby={id}
         required
         min={lo}
         max={hi}
@@ -105,8 +109,8 @@ function NumberField({
         value={Number.isNaN(v) ? "" : v}
         onChange={(e) => change(e.target.valueAsNumber)}
       />
-      <small>
-        {help} · {lo}–{hi}
+      <small id={id} className={invalid ? "red" : undefined}>
+        {invalid ? "Enter a whole number in this range" : help} · {lo}–{hi}
       </small>
     </label>
   );
@@ -180,24 +184,23 @@ function fresh(): Entry {
     points: [],
   };
 }
-export function Designer({
-  panel,
-  open,
-  toggle,
-}: {
-  panel: boolean;
-  open: () => void;
-  toggle: () => void;
-}) {
+export function useDesigner(
+  view: number,
+  show: (v: number) => void,
+  panel: boolean,
+  open: () => void,
+  toggle: () => void,
+) {
   const [items, Items] = useState(library),
-    [entry, E] = useState(fresh);
+    [draft, edit] = useState(fresh),
+    [active, select] = useState<Entry>();
   const [root, R] = useState<RecordRun>(),
     [child, C] = useState<RecordRun>(),
     [recipe, A] = useState<Recipe>(),
     [point, P] = useState<Point>();
-  const [mode, V] = useState<"form" | "original" | "branch" | "compare">(
-    "form",
-  );
+  const [side, sideTo] = useState<"original" | "branch">("original");
+  const mode = view === 4 ? "form" : view === 1 ? "compare" : side;
+  const entry = mode === "form" ? draft : (active ?? draft);
   const [change, D] = useState<Retry>({
     policy: "backoff",
     budget: 4,
@@ -211,7 +214,7 @@ export function Designer({
     [rev, U] = useState(0);
   const c = entry.config;
   function update(next: Partial<Entry>) {
-    E({
+    edit({
       ...entry,
       ...next,
       id: undefined,
@@ -229,7 +232,8 @@ export function Designer({
       );
     localStorage.setItem(storage, JSON.stringify(all));
     Items(all);
-    E(next);
+    if (mode === "form" || draft.key === next.key) edit(next);
+    if (mode !== "form" || active?.key === next.key) select(next);
   }
   async function work(task: () => Promise<void>) {
     B(true);
@@ -244,13 +248,8 @@ export function Designer({
     }
   }
   function reset(v: Entry) {
-    E(v);
-    P(undefined);
-    R(undefined);
-    C(undefined);
-    A(undefined);
-    T(0);
-    V("form");
+    advancedTo(false);
+    edit(v);
     I("");
     Err("");
   }
@@ -260,12 +259,14 @@ export function Designer({
       if (v.id && v.id !== result.id)
         throw Error("Reproduction mismatch. Saved scenario retained.");
       save({ ...v, name: v.name.trim(), id: result.id });
+      select({ ...v, name: v.name.trim(), id: result.id });
       R(result);
       C(undefined);
       P(undefined);
       A(undefined);
       T(0);
-      V("original");
+      sideTo("original");
+      show(0);
       U((n) => n + 1);
     });
   }
@@ -286,7 +287,9 @@ export function Designer({
   }
   function returnTo(p: Point) {
     T(p.at);
-    V("original");
+    if (root) forget(root.run);
+    sideTo("original");
+    show(0);
     P(p);
     U((n) => n + 1);
     N("Alternative " + (entry.branches.length + 1));
@@ -318,24 +321,54 @@ export function Designer({
       A(rec);
       C(alt);
       P(undefined);
-      V("compare");
-      T(p.at);
+      show(1);
     });
   }
   const shown = mode === "branch" ? child : root;
-  return (
+  function openForm() {
+    show(4);
+  }
+  function newExperiment() {
+    reset(fresh());
+    openForm();
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLInputElement>(".formHeading input")?.select(),
+    );
+  }
+  const [advanced, advancedTo] = useState(false);
+  function fields(a: number, b: number) {
+    return params
+      .slice(a, b)
+      .map(([k, t, min, max, h]) => (
+        <NumberField
+          key={k}
+          title={t}
+          v={c[k]}
+          lo={min}
+          hi={max}
+          help={h}
+          change={(value) => update({ config: { ...c, [k]: value } })}
+        />
+      ));
+  }
+  const content = (
     <main className="studio">
       <div className="toolbar">
-        <span className="mint">
+        <span className="simulated">
           <SlidersHorizontal /> Synthetic · Virtual time
         </span>
         {mode !== "form" && (
           <>
-            <strong>{entry.name}</strong>
             <code title={root?.workload}>
               Input {root?.workload.slice(0, 10)}
             </code>
-            <button disabled={busy} onClick={() => V("form")}>
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (active) reset(active);
+                openForm();
+              }}
+            >
               Edit / history
             </button>
           </>
@@ -344,14 +377,8 @@ export function Designer({
         <span className="hint">
           Simulation only · No independent validation
         </span>
-        {mode !== "form" && (
-          <button
-            title="Toggle inspector"
-            aria-label="Toggle inspector"
-            onClick={toggle}
-          >
-            <PanelRight />
-          </button>
+        {mode !== "form" && mode !== "compare" && (
+          <InspectorToggle visible={panel} toggle={toggle} />
         )}
       </div>
       {error && (
@@ -367,6 +394,11 @@ export function Designer({
       {mode === "form" ? (
         <div className="designGrid">
           <form
+            aria-label="Experiment configuration"
+            onInvalidCapture={(e) => {
+              if ((e.target as HTMLElement).closest("details"))
+                advancedTo(true);
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               if (!entry.name.trim()) {
@@ -418,31 +450,32 @@ export function Designer({
                   </select>
                 </label>
               </div>
-              {[
-                ["Workload and capacity", 0, 6],
-                ["Failure conditions", 6, 10],
-              ].map(([title, a, b]) => (
-                <section key={title}>
-                  <h3>{title}</h3>
-                  <div className="fields">
-                    {params.slice(+a, +b).map(([k, t, min, max, h]) => (
-                      <NumberField
-                        key={k}
-                        title={t}
-                        v={c[k]}
-                        lo={min}
-                        hi={max}
-                        help={h}
-                        change={(value) =>
-                          update({ config: { ...c, [k]: value } })
-                        }
-                      />
-                    ))}
-                  </div>
-                </section>
-              ))}
               <section>
-                <h3>Recovery</h3>
+                <h3>Workload and capacity</h3>
+                <div className="fields">{fields(0, 6)}</div>
+              </section>
+              <section>
+                <h3>Database outage</h3>
+                <div className="fields">{fields(6, 8)}</div>
+                <details
+                  className="advanced"
+                  onToggle={(e) => {
+                    const el = e.currentTarget;
+                    if (!el.open && el.querySelector("input:invalid"))
+                      el.open = true;
+                    advancedTo(el.open);
+                  }}
+                  open={advanced}
+                >
+                  <summary>
+                    Delivery faults · {c.duplicate}% duplicate · {c.loss}% lost
+                    ACK
+                  </summary>
+                  <div className="fields">{fields(8, 10)}</div>
+                </details>
+              </section>
+              <section>
+                <h3>Retry strategy</h3>
                 <Strategy
                   value={c.retry}
                   onChange={(retry) => update({ config: { ...c, retry } })}
@@ -468,9 +501,9 @@ export function Designer({
                 Local history
               </h3>
               <p>
-                Configurations, checkpoint references and branch recipes are
-                saved in this browser. Reopening a run recomputes its history
-                from the seed.
+                {items.length
+                  ? "Open a configuration to edit it or reproduce a run from its seed."
+                  : "No saved experiments yet. Save a configuration or run it to keep it in this browser."}
               </p>
             </section>
             {items.map((item) => (
@@ -498,7 +531,12 @@ export function Designer({
                         const next = items.filter((v) => v.key !== item.key);
                         localStorage.setItem(storage, JSON.stringify(next));
                         Items(next);
-                        if (entry.key === item.key) reset(fresh());
+                        if (draft.key === item.key) reset(fresh());
+                        if (active?.key === item.key) {
+                          select(undefined);
+                          R(undefined);
+                          C(undefined);
+                        }
                       });
                   }}
                 >
@@ -523,14 +561,17 @@ export function Designer({
         </div>
       ) : (
         <>
-          <fieldset className="labnav" disabled={busy}>
+          <fieldset
+            aria-label="Branches and checkpoints"
+            className="labnav"
+            disabled={busy}
+          >
             <button
               aria-pressed={mode === "original"}
               onClick={() => {
-                V("original");
-                T(0);
+                sideTo("original");
                 P(undefined);
-                U((n) => n + 1);
+                show(0);
               }}
             >
               Original
@@ -540,21 +581,12 @@ export function Designer({
                 <button
                   aria-pressed={mode === "branch"}
                   onClick={() => {
-                    V("branch");
+                    sideTo("branch");
+                    show(0);
                     P(undefined);
-                    T(recipe!.point.at);
                   }}
                 >
                   {recipe?.name}
-                </button>
-                <button
-                  aria-pressed={mode === "compare"}
-                  onClick={() => {
-                    V("compare");
-                    P(undefined);
-                  }}
-                >
-                  Compare
                 </button>
               </>
             )}
@@ -594,7 +626,7 @@ export function Designer({
               </select>
             )}
             <span>
-              {mode === "original"
+              {mode === "original" || !recipe
                 ? strategy(c.retry)
                 : "Fork at " +
                   stamp(recipe!.point.at) +
@@ -602,8 +634,9 @@ export function Designer({
                   strategy(recipe!.change)}
             </span>
           </fieldset>
-          {point && (
+          {point && mode === "original" && (
             <form
+              aria-label="Checkpoint continuation"
               className="forkbox"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -615,8 +648,8 @@ export function Designer({
                 <h3>
                   <GitFork />
                   Frozen at {stamp(point.at)} · {point.active} active ·{" "}
-                  {point.waiting} waiting · {point.obligations} refund
-                  obligations
+                  {point.waiting} waiting · {point.obligations} refund{" "}
+                  {point.obligations === 1 ? "obligation" : "obligations"}
                 </h3>
                 <p>
                   After all completions and dispatch at this time. Active work
@@ -628,6 +661,7 @@ export function Designer({
                   <label className="field">
                     Branch name
                     <input
+                      autoFocus
                       aria-label="Branch name"
                       required
                       maxLength={40}
@@ -644,7 +678,18 @@ export function Designer({
               </fieldset>
             </form>
           )}
-          {mode === "compare" && child && root && recipe ? (
+          {mode === "compare" && !child ? (
+            <section className="empty">
+              <h2>Compare a continuation</h2>
+              <p>
+                Pause the original run after a worker completion. Create a
+                checkpoint, then run an alternative retry strategy.
+              </p>
+              <button className="solid" onClick={() => show(0)}>
+                Open execution
+              </button>
+            </section>
+          ) : mode === "compare" && child && root && recipe ? (
             <div className="pair">
               <div className="duo">
                 <section>
@@ -654,14 +699,16 @@ export function Designer({
                   <b>B · {recipe.name}</b>　{strategy(recipe.change)}
                 </section>
               </div>
-              <Comparison
-                key={child.id}
-                a={root.run}
-                z={child.run}
-                workers={[c.workers, c.workers]}
-                start={c.start}
-                at={recipe.point.at}
-              />
+              <Session owner={child}>
+                <Comparison
+                  key={child.id}
+                  a={root.run}
+                  z={child.run}
+                  workers={[c.workers, c.workers]}
+                  start={c.start}
+                  at={recipe.point.at}
+                />
+              </Session>
             </div>
           ) : (
             shown && (
@@ -672,22 +719,28 @@ export function Designer({
                   {shown.run.state.exhausted?.length ?? 0} exhausted deliveries
                   ·{" "}
                   {mode === "original"
-                    ? "Pause after a worker completion to create a checkpoint."
+                    ? point
+                      ? "Editing a continuation from " + stamp(point.at) + "."
+                      : "Pause after a worker completion to create a checkpoint."
                     : "Return to an original checkpoint to branch again."}
                 </div>
-                <Execution
-                  key={shown.id + mode + rev}
-                  r={shown.run}
-                  w={shown.trace}
-                  n={c.workers}
-                  panel={panel}
-                  open={open}
-                  initial={seekAt}
-                  scopeId={shown.id}
-                  checkpoint={
-                    mode === "original" && !busy ? checkpoint : undefined
-                  }
-                />
+                <Session owner={shown.run}>
+                  <Execution
+                    key={shown.id + mode + rev}
+                    r={shown.run}
+                    w={shown.trace}
+                    n={c.workers}
+                    panel={panel}
+                    open={open}
+                    initial={mode === "branch" ? recipe!.point.at : seekAt}
+                    scopeId={shown.id}
+                    checkpoint={
+                      mode === "original" && !point && !busy
+                        ? checkpoint
+                        : undefined
+                    }
+                  />
+                </Session>
               </>
             )
           )}
@@ -695,4 +748,5 @@ export function Designer({
       )}
     </main>
   );
+  return { content, active, items, run, newExperiment, busy, draft, error };
 }
