@@ -1,0 +1,7 @@
+attrs==26.1.0
+hypothesis==6.131.9
+psycopg==3.2.9
+psycopg-binary==3.2.9
+ruff==0.11.12
+sortedcontainers==2.4.0
+tzdata==2026.6; sys_platform == "win32"
