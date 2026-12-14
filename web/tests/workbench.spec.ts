@@ -506,3 +506,176 @@ test("check accessible synthetic execution, checkpoints and continuations in bot
   await expect(p.locator(".outcomes")).toBeVisible();
   await check();
 });
+
+async function frozen(p: Page) {
+  await button(p, "Design").click();
+  await button(p, "Run experiment").click();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await expect(p.locator(".forkbox")).toContainText("17.0 ms");
+}
+test("replay nested capacity changes and switch synchronized timelines", async ({
+  page: p,
+}) => {
+  await frozen(p);
+  await p.getByLabel("Worker target").fill("6");
+  await p.getByLabel("Branch name").fill("Add capacity");
+  await button(p, "Run continuation").click();
+  await button(p, "Add capacity").click();
+  await expect(p.locator(".strip")).toContainText("6 effective");
+  await expect(button(p, "Checkpoint")).toBeDisabled();
+  await p.getByLabel("Select event", { exact: true }).selectOption("4");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await expect(p.getByLabel("Worker target")).toHaveValue("6");
+  await p.getByLabel("Worker target").fill("2");
+  await p.getByLabel("Branch name").fill("Drain");
+  await button(p, "Run continuation").click();
+  await expect(p.locator(".pair .duo").first()).toContainText(
+    "A · Add capacity",
+  );
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.getByLabel("Visible timelines").selectOption("0");
+  await expect(p.locator(".plots .timeline")).toHaveCount(1);
+  await p.getByLabel("Inspect A event").selectOption("7");
+  const first = (await p.getByTestId("cursor").innerText()).split(" ·")[0];
+  await p.getByLabel("Visible timelines").selectOption("1");
+  await expect(p.getByTestId("cursor")).toContainText(first);
+  await button(p, "Compare to original").click();
+  await expect(p.locator(".pair .duo").first()).toContainText("A · Original");
+  await button(p, "Drain").click();
+  await expect(p.locator(".strip")).toContainText("draining");
+  await button(p, "Lineage · 2").focus();
+  await p.keyboard.press("Enter");
+  await expect(p.locator(".lineage ul ul")).toContainText("from Add capacity");
+  await p.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  expect(
+    await p.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await p.evaluate(() => {
+    document.documentElement.style.fontSize = "";
+  });
+  await p.locator(".lineage summary").first().press("Enter");
+  await expect(button(p, "Inspect Drain")).toBeHidden();
+  await p.reload();
+  await button(p, "Design").click();
+  await button(p, "Reproduce").click();
+  await p.getByLabel("Reopen branch").selectOption("0");
+  await expect(p.locator(".pair .duo").first()).toContainText(
+    "A · Add capacity",
+  );
+  await p.getByLabel("Return to checkpoint").selectOption("0");
+  await expect(p.getByLabel("Worker target")).toHaveValue("6");
+});
+test("cancel a grid without starting another candidate", async ({
+  page: p,
+}) => {
+  await frozen(p);
+  await button(p, "Explore strategies").click();
+  let started = 0;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await p.route("**/api/simulate", async (route) => {
+    started++;
+    if (started === 2) await hold;
+    await route.continue();
+  });
+  await button(p, "Start search").click();
+  await expect.poll(() => started).toBe(2);
+  await button(p, "Cancel search").click();
+  release();
+  await expect(p.locator(".progressLine")).toContainText("Cancelled · 1 of 18");
+  await expect(button(p, "Start search")).toBeEnabled();
+  expect(started).toBe(2);
+});
+test("explore eligible and rejected alternatives across workspaces and themes", async ({
+  page: p,
+}) => {
+  test.setTimeout(90000);
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await button(p, "Design").click();
+  await p.locator("aside .gridSettings summary").click();
+  await p.getByLabel("Delays (ms)").fill("10,20");
+  await expect(p.locator(".optionGrid")).toContainText("36 candidates");
+  await button(p, "Run experiment").click();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await button(p, "Explore strategies").click();
+  await expect(button(p, "Start search")).toBeDisabled();
+  await p.getByLabel("Delays (ms)").fill("20");
+  await button(p, "Start search").press("Enter");
+  await expect(p.locator(".progressLine")).toContainText(
+    "Complete · 18 of 18",
+    { timeout: 30000 },
+  );
+  await expect(p.locator(".scoreTable tbody tr")).toHaveCount(18);
+  await p.getByLabel("Filter candidates").selectOption("Frontier");
+  await expect(p.locator(".scoreTable tbody tr")).toHaveCount(6);
+  await button(p, "Validation").click();
+  await button(p, "Compare").click();
+  await expect(p.getByLabel("Filter candidates")).toHaveValue("Frontier");
+  for (const width of [1920, 1440, 1024, 768, 390, 320]) {
+    await p.setViewportSize({ width, height: 900 });
+    expect(
+      await p.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  }
+  for (let i = 0; i < 2; i++) {
+    const result = await new AxeBuilder({ page: p })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect
+      .soft(
+        result.violations.map((v) => [
+          v.id,
+          v.nodes[0].target,
+          v.nodes[0].failureSummary,
+        ]),
+      )
+      .toEqual([]);
+    await button(p, "Change theme").click();
+  }
+  await p.getByLabel("Filter candidates").selectOption("Rejected");
+  await expect(p.locator(".detailScore")).toContainText("unresolved");
+  await button(p, "Open candidate").click();
+  await expect(p.locator(".runhint")).toContainText("Incomplete");
+  await expect(p.locator(".toolbar")).toContainText("Simulation only");
+  await button(p, "Explore strategies").click();
+  await expect(p.locator(".progressLine")).toContainText("18 of 18");
+});
+
+test("reproduce a pre-versioned continuation before upgrading its recipe", async ({
+  page: p,
+}) => {
+  await frozen(p);
+  await p.evaluate(async () => {
+    const key = "counterturn:scenarios:1";
+    const [v] = JSON.parse(localStorage.getItem(key)!);
+    const point = v.points[0];
+    delete point.parent;
+    const change = { policy: "backoff", delay: 20, budget: 4 };
+    const response = await fetch("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        config: v.config,
+        at: point.at,
+        checkpoint: point.id,
+        change,
+      }),
+    });
+    const alt = await response.json();
+    v.branches = [{ id: alt.id, point, change, name: "Saved alternative" }];
+    localStorage.setItem(key, JSON.stringify([v]));
+  });
+  await p.reload();
+  await button(p, "Design").click();
+  await button(p, "Reproduce").click();
+  await p.getByLabel("Reopen branch").selectOption("0");
+  await expect(p.locator(".impact")).toContainText("3 changed slot winners");
+  await button(p, "Saved alternative").click();
+  await expect(p.locator(".runhint")).toContainText("18/18 reconciled");
+});

@@ -70,7 +70,7 @@ def measure(trace, run, w):
         busy=busy,
         utilization=busy / (duration * w),
     )
-    return dict(
+    result = dict(
         metrics=metrics,
         clock=run["clock"],
         release=run["release"],
@@ -78,6 +78,18 @@ def measure(trace, run, w):
         events=links,
         pressure=pressure,
     )
+    if "capacity" in run:
+        changes = result["capacity"] = run["capacity"]
+        area = sum(
+            (b[0] - a[0]) * a[2]
+            for a, b in zip(changes, changes[1:] + [[duration]], strict=True)
+        )
+        metrics.update(
+            capacity_ms=area,
+            peak_workers=max(row[2] for row in changes),
+            utilization=busy / area,
+        )
+    return result
 
 
 def grouped(changes):
