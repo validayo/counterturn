@@ -1,0 +1,45 @@
+{
+  "format": "counterturn.studies/1",
+  "studies": [
+    {
+      "id": "timing-allocation",
+      "title": "Timing and allocation · Priority",
+      "source": "7712ffc02ac63df88ebcc281b42ada6be361bab8",
+      "domain": "booking",
+      "scope": "Archived observation · One of 72 evaluation runs · 16 payments · 260 ms expiry · Sensitivity range only.",
+      "reason": "Two priority groups failed the required outcome checks. Only 18 of 20 groups passed the predictive gate. No policy qualified for recommendation.",
+      "rows": [
+        {
+          "id": "931-3-warm-0",
+          "split": "Evaluation",
+          "session": "Warm",
+          "model": "Empirical · boundaries · selected",
+          "conditions": "Seed 931 · priority · 90 ms outage · fixed · 3 retries · 2 → 4 → 1 workers",
+          "required": true,
+          "comparable": true,
+          "safe": true,
+          "complete": true,
+          "verdict": "Outcome disagreement",
+          "differences": "Changed slots · predicted → observed payment IDs · 2 · empty → 4",
+          "timing": [
+            504.6680000703782,
+            505.92119997600093
+          ],
+          "primary": [
+            6,
+            7
+          ],
+          "secondary": [
+            24011,
+            20540
+          ],
+          "outstanding": [
+            0,
+            0
+          ],
+          "detail": "Amounts differ · Pending 0 → 0¢ · Reconciled 16 → 16. Group · priority outcome. Sensitivity 502.3–543.6 ms."
+        }
+      ]
+    }
+  ]
+}
