@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  SlidersHorizontal,
   GitFork,
   Bug,
   ChartNoAxesCombined,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/inter/index.css";
 import "./style.css";
+import "./refine.css";
 import {
   LIMIT,
   parseExperiment,
@@ -33,8 +35,9 @@ import { Execution } from "./execution";
 import { Compare, Validation } from "./analysis";
 import { Failures } from "./failures";
 
-const views = ["Execution", "Compare", "Failures", "Validation"];
-const icons = [Activity, GitFork, Bug, ChartNoAxesCombined];
+import { Designer } from "./designer";
+const views = ["Execution", "Compare", "Failures", "Validation", "Design"];
+const icons = [Activity, GitFork, Bug, ChartNoAxesCombined, SlidersHorizontal];
 async function read(path: string) {
   const r = await fetch("/api/" + path);
   if (!r.ok) throw Error("Could not read local evidence.");
@@ -53,7 +56,7 @@ function App() {
     [mode, M] = useState<Mode>("observed");
   const dialog = useRef<HTMLDialogElement>(null),
     file = useRef<HTMLInputElement>(null);
-  async function load(source: string, f?: File) {
+  async function load(source: string, f?: File, initial = false) {
     B(true);
     E("");
     try {
@@ -70,7 +73,7 @@ function App() {
         ).id,
       );
       M("observed");
-      V(0);
+      if (!initial) V(0);
     } catch (e) {
       E((e as Error).message);
     } finally {
@@ -82,7 +85,12 @@ function App() {
       .then((t) => {
         const a: string[] = JSON.parse(t);
         F(a);
-        if (a.length) void load(a.includes("durable-01") ? "durable-01" : a[0]);
+        if (a.length)
+          void load(
+            a.includes("durable-01") ? "durable-01" : a[0],
+            undefined,
+            true,
+          );
         else B(false);
       })
       .catch(() => {
@@ -101,7 +109,7 @@ function App() {
       )
         return;
       if (e.key === "?") dialog.current?.showModal();
-      if (/^[1-4]$/.test(e.key)) V(Number(e.key) - 1);
+      if (/^[1-5]$/.test(e.key)) V(Number(e.key) - 1);
       if (e.key.toLowerCase() === "i") P((p) => !p);
     }
     window.addEventListener("keydown", key);
@@ -117,7 +125,12 @@ function App() {
   const rule = (q: Branch) => x!.checkpoints[q.checkpoint].workload.rule;
   const seed = (q: Branch) => x!.checkpoints[q.checkpoint].workload.seed;
   return (
-    <div className={light ? "app light" : "app"}>
+    <div
+      className={light ? "app light" : "app"}
+      onClickCapture={(e) => {
+        if (e.detail > 0) (e.target as HTMLElement).closest("button")?.blur();
+      }}
+    >
       <header>
         <div className="brand">Counterturn</div>
         <nav>
@@ -136,22 +149,24 @@ function App() {
           })}
         </nav>
         <div className="tools">
-          <label className="file" title={name + (x ? " · " + x.id : "")}>
-            <FolderOpen />
-            <select
-              disabled={busy || !files.length}
-              aria-label="Experiment"
-              value={name}
-              onChange={(e) => load(e.target.value)}
-            >
-              {!files.includes(name) && (
-                <option value={name}>{name || "Experiment"}</option>
-              )}
-              {files.map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-          </label>
+          {view !== 4 && (
+            <label className="file" title={name + (x ? " · " + x.id : "")}>
+              <FolderOpen />
+              <select
+                disabled={busy || !files.length}
+                aria-label="Experiment"
+                value={name}
+                onChange={(e) => load(e.target.value)}
+              >
+                {!files.includes(name) && (
+                  <option value={name}>{name || "Experiment"}</option>
+                )}
+                {files.map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <input
             hidden
             ref={file}
@@ -195,7 +210,9 @@ function App() {
           </button>
         </div>
       )}
-      {view === 2 ? (
+      {view === 4 ? (
+        <Designer panel={panel} toggle={() => P(!panel)} open={() => P(true)} />
+      ) : view === 2 ? (
         <Failures />
       ) : x && w && b ? (
         <main>
@@ -344,7 +361,10 @@ function App() {
             <Execution
               open={() => P(true)}
               key={id + mode + x.id}
-              {...{ b, mode, panel, w }}
+              scopeId={id + mode + x.id}
+              r={b.executions[mode]}
+              n={b.workers}
+              {...{ panel, w }}
             />
           ) : view === 1 ? (
             <Compare
@@ -383,8 +403,8 @@ function App() {
           </button>
         </h2>
         {[
-          "1 – 4|Switch workspace",
-          "Space|Play or pause",
+          "1 – 5|Switch workspace",
+          "Space / K|Play or pause",
           "← →|Previous or next event",
           "Home / End|Start or finish",
           "I|Toggle inspector",

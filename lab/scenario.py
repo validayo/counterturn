@@ -1,0 +1,143 @@
+"""Closed synthetic scenarios with deterministic, server-derived checkpoint boundaries."""
+
+import json
+import random
+import sys
+
+from evaluation import measure
+from model import digest
+from virtual import begin, checkpoint, resume
+
+LIMIT = 1024 * 1024
+RANGES = dict(
+    seed=(0, 999999),
+    count=(2, 48),
+    gap=(0, 20),
+    workers=(1, 8),
+    service=(1, 40),
+    start=(0, 300),
+    duration=(0, 500),
+    duplicate=(0, 100),
+    loss=(0, 100),
+    expiry=(5, 1500),
+)
+RETRY = dict(budget=(0, 5), delay=(1, 60))
+
+
+def fields(value, numbers, other):
+    if type(value) is not dict or value.keys() != numbers.keys() | other:
+        raise ValueError("Unexpected fields")
+    for key, (lo, hi) in numbers.items():
+        if type(value[key]) is not int or not lo <= value[key] <= hi:
+            raise ValueError(key)
+
+
+def strategy(value):
+    fields(value, RETRY, {"policy"})
+    if value["policy"] not in ("fixed", "backoff", "jitter"):
+        raise ValueError("policy")
+    return value
+
+
+def scenario(c):
+    fields(c, RANGES, {"rule", "retry"})
+    strategy(c["retry"])
+    if c["rule"] not in ("priority", "race"):
+        raise ValueError("rule")
+    rng = random.Random(c["seed"])
+    jobs = []
+    for i in range(c["count"]):
+        at = i * c["gap"]
+        duplicate = rng.randrange(100) < c["duplicate"]
+        offset = rng.randint(1, 12)
+        jobs.append(
+            dict(
+                id=i,
+                slot=i // 2,
+                at=at,
+                expires=at + c["expiry"],
+                cents=rng.randint(100, 5000),
+                service=c["service"],
+                duplicate=offset if duplicate else None,
+                drop_ack=rng.randrange(100) < c["loss"],
+            )
+        )
+    return dict(
+        seed=c["seed"],
+        rule=c["rule"],
+        jobs=jobs,
+        disconnect="none",
+        lock_ms=1,
+        failure_start=c["start"],
+        outage_ms=c["start"] + c["duration"] if c["duration"] else 0,
+    )
+
+
+def run(request):
+    if type(request) is not dict or set(request) not in (
+        {"config"},
+        {"config", "at"},
+        {"config", "at", "change", "checkpoint"},
+    ):
+        raise ValueError("Unexpected request")
+    config = request["config"]
+    trace = scenario(config)
+    source = begin(
+        trace,
+        checkpoint(trace),
+        "custom",
+        config["workers"],
+        0,
+        strategy=config["retry"],
+    )
+    result = dict(workload=digest(trace), trace=trace)
+    change = None
+    if "at" in request:
+        at = request["at"]
+        if type(at) is not int or not 0 < at < 100000:
+            raise ValueError("Invalid boundary")
+        # Never trust a client-provided calendar, ledger or path.
+        source = json.loads(json.dumps(resume(source, stop=at)))
+        key = digest(source)
+        result["point"] = dict(
+            at=at,
+            id=key,
+            active=len(source["busy"]),
+            recorded=len(source["events"]),
+            waiting=sum(item[0] <= at for item in source["queue"]),
+            pending=len(source["queue"]),
+            obligations=len(source["state"]["outbox"]),
+        )
+        if "change" not in request:
+            return result
+        if request["checkpoint"] != key:
+            raise ValueError("Stale checkpoint")
+        change = strategy(request["change"])
+    raw = resume(source, change=change)
+    result["run"] = measure(trace, raw, config["workers"])
+    result["id"] = digest(result)
+    return result
+
+
+def parse(body):
+    def unique(items):
+        data = dict(items)
+        if len(data) != len(items):
+            raise ValueError("Duplicate keys")
+        return data
+
+    return json.loads(body, object_pairs_hook=unique)
+
+
+if __name__ == "__main__":
+    try:
+        output = json.dumps(
+            run(parse(sys.stdin.buffer.read(2049))),
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode()
+        if len(output) > LIMIT:
+            raise ValueError("Output limit")
+        sys.stdout.buffer.write(output)
+    except (ValueError, TypeError, RecursionError):
+        sys.exit(2)

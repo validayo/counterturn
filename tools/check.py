@@ -51,6 +51,12 @@ REQUIRED |= frozenset(
 )
 
 
+REQUIRED |= frozenset("""lab/scenario.py lab/test_scenario.py""".split())
+
+
+REQUIRED |= frozenset("""web/src/designer.tsx web/src/refine.css""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

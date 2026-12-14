@@ -43,8 +43,14 @@ export function usePlayer(
         (e.target as HTMLElement).matches("input,select,textarea")
       )
         return;
-      if (e.key === " " && !(e.target as HTMLElement).closest("button")) play();
-      else if (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      if (
+        e.key.toLowerCase() === "k" ||
+        (e.key === " " &&
+          !(e.target as HTMLElement).closest("button,[role=button]"))
+      ) {
+        e.preventDefault();
+        if (!e.repeat) play();
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight")
         seek(step(e.key === "ArrowLeft" ? -1 : 1));
       else if (e.key === "Home" || e.key === "End")
         seek(e.key === "Home" ? 0 : end);

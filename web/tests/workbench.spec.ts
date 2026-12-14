@@ -151,7 +151,7 @@ test("keyboard shortcuts, light theme and narrow viewports", async ({
   await button(p, "Change theme").click();
   for (const width of [1280, 768, 390]) {
     await p.setViewportSize({ width, height: 844 });
-    for (const key of ["1", "2", "3", "4"]) {
+    for (const key of ["1", "2", "3", "4", "5"]) {
       await p.keyboard.press(key);
       if (key === "3") await expect(p.locator(".cases")).toBeVisible();
       expect(
@@ -167,7 +167,7 @@ test("accessible controls and contrast across workspaces", async ({
   for (const theme of ["dark", "light"]) {
     if (theme === "light") await button(p, "Change theme").click();
     await p.emulateMedia({ reducedMotion: "reduce" });
-    for (const key of ["1", "2", "3", "4"]) {
+    for (const key of ["1", "2", "3", "4", "5"]) {
       await p.keyboard.press(key);
       if (key === "3") await expect(p.locator(".cases")).toBeVisible();
       const { violations } = await new AxeBuilder({ page: p })
@@ -185,4 +185,160 @@ test("accessible controls and contrast across workspaces", async ({
         .toEqual([]);
     }
   }
+});
+
+test("preserve focus, precise selection and visibility across timeline and inspector", async ({
+  page: p,
+}) => {
+  const btn = (n: string) => button(p, n);
+  await expect(p.getByLabel("Execution time")).toHaveValue("0");
+  await expect(p.locator(".strip")).toContainText("Confirmed 0");
+  await expect(p.locator("aside details summary")).toContainText("Final audit");
+  await btn("Reset").click();
+  await p.keyboard.press("Space");
+  await expect(btn("Pause")).toBeVisible();
+  await p.keyboard.press("k");
+  await expect(btn("Play")).toBeVisible();
+  await btn("Events").click();
+  await p.keyboard.press("End");
+  await expect(p.locator(".row[aria-pressed=true]")).toBeInViewport({
+    ratio: 0.9,
+  });
+  const id = await p.getByLabel("Select event", { exact: true }).inputValue();
+  const span = p.locator(".bar.selected");
+  await expect(span).toHaveAccessibleName(new RegExp("^Event " + id + " "));
+  await btn("Bookmark event").click();
+  await btn("Focus").click();
+  await expect(btn("Pan left")).toBeEnabled();
+  await expect(span).toBeInViewport();
+  await btn("Pan left").click();
+  await expect(btn("Pan right")).toBeEnabled();
+  await btn("Fit execution").click();
+  await btn("Expand Worker 01").click();
+  await expect(p.locator(".lane.expanded")).toHaveCount(1);
+  await p.reload();
+  await p.getByLabel("Bookmarks", { exact: true }).selectOption(id);
+  await expect(p.locator("aside .eyebrow").first()).toContainText("#" + id);
+  await p.getByLabel("Filter payment").selectOption("0");
+  for (const name of await p
+    .locator(".bar")
+    .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label"))))
+    expect(name).toContain("P00");
+  await p.locator(".node.provider").press("Enter");
+  await expect(p.locator("aside h3").first()).toContainText("Provider");
+  await p.locator(".node.queue").press("Space");
+  await expect(p.locator("aside h3").first()).toContainText("Queue");
+  await p.keyboard.press("End");
+  await p.locator(".node.ledger").click();
+  await p.locator("aside .row").first().click();
+  await expect(p.locator(".node.worker.chosen")).toHaveCount(1);
+  await expect(p.locator(".bar.selected")).toHaveCount(1);
+});
+test("save a synthetic run, fork active work and reproduce both paths", async ({
+  page: p,
+}) => {
+  const btn = (n: string) => button(p, n);
+  await btn("Design").click();
+  const count = p.getByLabel("Payments", { exact: true });
+  await count.fill("49");
+  await btn("Run experiment").click();
+  await expect(p.locator(".designGrid input:invalid")).toHaveCount(1);
+  await btn("Reset defaults").click();
+  await p.getByLabel("Experiment name").fill("Morning");
+  await btn("Save configuration").click();
+  await btn("Reset defaults").click();
+  await btn("Open").click();
+  await expect(p.getByLabel("Experiment name")).toHaveValue("Morning");
+  await btn("Run experiment").click();
+  await expect(p.locator(".studio .toolbar")).toContainText(
+    "No independent validation",
+  );
+  const input = await p.locator(".studio .toolbar code").innerText();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await expect(p.locator(".forkbox")).toContainText(
+    "17.0 ms · 4 active · 3 waiting",
+  );
+  await p.getByLabel("Branch name").fill("Stop retrying");
+  await p.getByLabel("Retry budget").fill("0");
+  await btn("Run continuation").click();
+  await expect(p.locator(".outcomes")).toContainText("12 unresolved");
+  await expect(p.locator(".outcomes")).toContainText("Incomplete recovery");
+  await p.locator(".behavior").click();
+  const cursors = await p.getByTestId("cursor").allInnerTexts();
+  expect(cursors[0].split(" ·")[0]).toBe(cursors[1].split(" ·")[0]);
+  const change = await p.locator(".behavior").innerText();
+  await btn("Stop retrying").click();
+  await expect(p.locator(".runhint")).toContainText("Incomplete");
+  await btn("Original").click();
+  await expect(p.locator(".runhint")).toContainText("18/18 reconciled");
+  // Hold back the initial study until the user has already opened Design.
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await p.route("**/api/run/*", async (route) => {
+    await pending;
+    await route.continue();
+  });
+  await p.reload();
+  await btn("Design").click();
+  await expect(btn("Reproduce")).toBeVisible();
+  release();
+  await expect(btn("Import experiment")).toBeEnabled();
+  await btn("Reproduce").click();
+  await expect(p.locator(".studio .toolbar code")).toHaveText(input);
+  await p.getByLabel("Return to checkpoint").selectOption("0");
+  await expect(p.getByLabel("Execution time")).toHaveValue("17");
+  await p.getByLabel("Reopen branch").selectOption("0");
+  await expect(p.locator(".behavior")).toHaveText(change, {
+    useInnerText: true,
+  });
+  await p.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await p.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+test("show no divergence when the original retry policy is retained", async ({
+  page: p,
+}) => {
+  await button(p, "Design").click();
+  await button(p, "Run experiment").click();
+  await p.getByLabel("Select event", { exact: true }).selectOption("3");
+  await p.getByRole("button", { name: /Checkpoint ·/ }).click();
+  await p.getByLabel("Retry policy").selectOption("fixed");
+  await p.getByLabel("Retry budget").fill("3");
+  await p.getByLabel("Base delay").fill("6");
+  await button(p, "Run continuation").click();
+  await expect(p.locator(".behavior")).toBeDisabled();
+  await expect(p.locator(".difference")).toBeDisabled();
+  await button(p, "Stack lanes").click();
+  await expect(p.locator(".stacked .timeline")).toHaveCount(2);
+});
+test("failure lanes follow the cursor through the conflict and retry deadline", async ({
+  page: p,
+}) => {
+  await button(p, "Failures").click();
+  await expect(p.locator(".seqLane")).toHaveCount(4);
+  await expect(p.locator(".sequence").first()).toContainText(
+    "Exclusivity failed",
+  );
+  await p.keyboard.press("Home");
+  await expect(p.locator(".sequence").first()).toContainText(
+    "Exclusive so far",
+  );
+  await p.keyboard.press("End");
+  await expect(p.locator(".ledgerNow").last()).toContainText("refund");
+  await button(p, "Retry exhaustion").click();
+  await expect(p.locator(".sequence").first()).toContainText(
+    "Retries used 2 / 2",
+  );
+  await expect(p.locator(".ledgerNow").first()).toContainText(
+    "Missing disposition",
+  );
+  await p.keyboard.press("End");
+  await expect(p.locator(".ledgerNow").last()).toContainText("confirm");
+  await button(p, "Validation").click();
+  await expect(p.locator(".credibility")).toContainText("virtual");
+  await expect(p.locator(".credibility")).toContainText("wall clock");
 });
