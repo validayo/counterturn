@@ -112,6 +112,9 @@ REQUIRED |= frozenset("""lab/stock_reference.py lab/test_stock_reference.py""".s
 REQUIRED |= frozenset("""lab/transactions.py lab/test_transactions.py""".split())
 
 
+REQUIRED |= frozenset("""web/src/studies.tsx""".split())
+
+
 def publishable(path):
     return path in REQUIRED
 

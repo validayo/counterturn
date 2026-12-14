@@ -429,7 +429,8 @@ const Tracks = memo(
                   " to " +
                   stamp(tail.end) +
                   " · inspect #" +
-                  e.id;
+                  e.id +
+                  (focused && selected ? " · selected #" + selected.id : "");
                 return (
                   <button
                     className={
@@ -1366,8 +1367,30 @@ export function Execution({
         />
         {r.events.length > 240 && zoom === 1 && filter < 0 && (
           <div className="clusterHint">
-            Grouped by start time · Zoom in for individual bars or use Select
-            event for exact navigation.
+            Grouped by start time · Zoom in for individual bars.
+            {selected && (
+              <label>
+                Exact event
+                <select
+                  aria-label="Event in selected group"
+                  value={selected.id}
+                  onChange={(e) => pick(r.events[+e.target.value])}
+                >
+                  {r.events
+                    .filter(
+                      (q) =>
+                        q.worker === selected.worker &&
+                        Math.floor((q.start * 20) / end) ===
+                          Math.floor((selected.start * 20) / end),
+                    )
+                    .map((q) => (
+                      <option key={q.id} value={q.id}>
+                        #{q.id} · {pid(q.pid)} · {stamp(q.end)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
           </div>
         )}
         {guideStep > 0 && (
