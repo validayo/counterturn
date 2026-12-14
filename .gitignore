@@ -156,3 +156,6 @@ client_secret*.json
 *.prompt.*
 /lab/rerun/
 /lab/timed-rerun/
+/web/test-results/
+/web/playwright-report/
+/web/.vite/

@@ -135,7 +135,63 @@ class Integration(unittest.TestCase):
             self.assertEqual(verdict["violations"], [])
             self.assertFalse(verdict["unresolved"])
             self.assertIn("timeout", [e["action"] for e in obs["events"]])
-            self.assertTrue(any(e.get("lost_ack") for e in obs["events"]))
+            # The lock can time out every first attempt marked for ACK loss.
+            marked = {j["id"] for j in cohort(203, rule)["jobs"] if j["drop_ack"]}
+            for e in obs["events"]:
+                if e["worker"] != "provider":
+                    expected = (
+                        e["pid"] in marked
+                        and e["attempt"] == 0
+                        and e["action"] != "timeout"
+                    )
+                    self.assertEqual(e["lost_ack"], expected)
+
+    def test_lost_ack_after_lock_release(self):
+        for rule in ("race", "priority"):
+            with self.subTest(rule=rule):
+                trace = cohort(203, rule)
+                # Make the second delivery eligible only after releasing the gate.
+                trace["jobs"] = [
+                    dict(j, at=i * 10, duplicate=None, drop_ack=i == 1)
+                    for i, j in enumerate(trace["jobs"][:2])
+                ]
+                reset(self.c, trace)
+                with (
+                    self.c.connect() as gate,
+                    self.c.connect() as db,
+                    self.c.connect("provider") as provider,
+                ):
+                    with gate.transaction():
+                        gate.execute("LOCK TABLE availability IN ACCESS EXCLUSIVE MODE")
+                        timed = claim(db, trace, "durable", lambda: 0)
+                        self.assertEqual(timed["action"], "timeout")
+                    lost = claim(db, trace, "durable", lambda: 10)
+                    self.assertEqual(lost["pid"], 1)
+                    self.assertTrue(lost["lost_ack"])
+                    self.assertEqual(
+                        lost["action"], "confirm" if rule == "race" else "refund"
+                    )
+                    prior = snapshot(self.c)
+                    self.assertIn(1, prior["pending"])
+                    self.assertEqual(len(prior["ledger"]), 1)
+                    self.assertEqual(
+                        claim(db, trace, "durable", lambda: timed["next_due"])["pid"], 0
+                    )
+                    retry = claim(db, trace, "durable", lambda: lost["next_due"])
+                    self.assertEqual(
+                        (retry["pid"], retry["attempt"], retry["action"]),
+                        (1, 1, "noop"),
+                    )
+                    self.assertFalse(retry["lost_ack"])
+                    self.assertIsNone(claim(db, trace, "durable", lambda: 500))
+                    while send(db, provider, lambda: 550):
+                        pass
+                final = snapshot(self.c)
+                self.assertIn(prior["ledger"][0], final["ledger"])
+                self.assertEqual(len(final["ledger"]), 2)
+                verdict = audit(trace, final)
+                self.assertFalse(verdict["violations"])
+                self.assertFalse(verdict["unresolved"])
 
 
 class ContractTests(unittest.TestCase):

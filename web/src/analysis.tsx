@@ -1,0 +1,531 @@
+import { useState } from "react";
+import {
+  GitFork,
+  ArrowRight,
+  ChartNoAxesCombined,
+  Scale,
+  FlaskConical,
+} from "lucide-react";
+import {
+  divergence,
+  snapshot,
+  actions,
+  tag,
+  label,
+  stamp,
+  mean,
+  fmt,
+  reasons,
+  modes,
+  keys,
+  pid,
+  status,
+  type Experiment,
+  type Branch,
+  type Mode,
+  type Trace,
+  type Rule,
+  type Span,
+} from "./data";
+import { Timeline } from "./execution";
+import { nearest, usePlayer } from "./player";
+const explain = {
+  bounded: "Short fixed retries, then deferred retry",
+  backoff: "Exponential retry delay, then deferred retry",
+  jitter: "Seeded random delay within exponential bounds",
+  durable: "Fixed retry delay",
+  aware: "Delay informed by the configured outage",
+};
+const warning =
+  "Recovery-aware uses the configured outage in this controlled experiment. Production recovery is unvalidated.";
+export function Compare({
+  b,
+  same,
+  mode,
+  w,
+  choose,
+}: {
+  b: Branch;
+  same: Branch[];
+  mode: Mode;
+  w: Trace;
+  choose: (id: string) => void;
+}) {
+  const [other, O] = useState(
+    same.find((q) => q.workers === b.workers && q.policy !== b.policy)?.id,
+  );
+  const alt =
+    same.find((q) => q.id === other && q !== b) ?? same.find((q) => q !== b);
+  if (!alt) return <section>No matched alternative for this workload.</section>;
+  function select(a: Branch, left: boolean) {
+    if (left) {
+      if (alt === a) O(b.id);
+      choose(a.id);
+    } else {
+      if (b === a) choose(alt!.id);
+      O(a.id);
+    }
+  }
+  return (
+    <div className="compare">
+      <div className="tree">
+        <h2>
+          <GitFork />
+          Matched workload
+        </h2>
+        <p>
+          Seed {w.seed} · {w.jobs.length} payments
+        </p>
+        <code>t = 0 · {b.checkpoint.slice(0, 10)}</code>
+        <div className="branches">
+          {same.map((q) => (
+            <button
+              key={q.id}
+              aria-pressed={q === b || q === alt}
+              onClick={() => select(q, false)}
+            >
+              <span>{label(q)}</span>
+              <b className={q === b ? "mint" : "violet"}>
+                {q === b ? "A" : q === alt ? "B" : ""}
+              </b>
+            </button>
+          ))}
+        </div>
+        <p>
+          Choose a branch for B. Each replay starts from the same initial
+          checkpoint. In-flight forks are available in the Stage 1 cases only.
+        </p>
+      </div>
+      <div className="pair">
+        <div className="duo">
+          {[b, alt].map((q, i) => (
+            <section key={i}>
+              <label>
+                <b className={i ? "violet" : "mint"}>{i ? "B" : "A"}</b>
+                <select
+                  aria-label={i ? "Alternative" : "Baseline"}
+                  value={q.id}
+                  onChange={(e) =>
+                    select(
+                      same.find((v) => v.id === e.target.value)!,
+                      i === 0,
+                    )
+                  }
+                >
+                  {same.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {label(v)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>{explain[q.policy]}</p>
+            </section>
+          ))}
+        </div>
+        <Comparison key={b.id + alt.id} {...{ b, alt, mode }} />
+        {[alt, b].some((v) => v.policy === "aware") && (
+          <div className="note">{warning}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+function Comparison({ b, alt, mode }: { b: Branch; alt: Branch; mode: Mode }) {
+  const a = b.executions[mode],
+    z = alt.executions[mode],
+    end = Math.max(a.metrics.elapsed, z.metrics.elapsed);
+  const f = divergence(a, z),
+    times = [...a.events, ...z.events].map((e) => e.end).sort((l, r) => l - r);
+  const { time, slider, transport, seek } = usePlayer(
+    end,
+    f?.at ?? 0,
+    (d): number => nearest(times, time, d, end),
+  );
+  const diff = (e?: Span) =>
+    e
+      ? pid(e.pid) +
+        (f?.kind === "Dispatch"
+          ? " started " + stamp(e.start)
+          : " " + actions[e.action] + " " + stamp(e.end))
+      : "No event";
+  const metrics = [a.metrics, z.metrics];
+  const affected = Array.from(
+    new Set([
+      ...Object.keys(a.metrics.winners),
+      ...Object.keys(z.metrics.winners),
+    ]),
+  ).filter((s) => a.metrics.winners[s] !== z.metrics.winners[s]);
+  const retry = (e?: Span) =>
+    e?.next_due == null ? "No retry" : pid(e.pid) + " due " + stamp(e.next_due);
+  const detail = (r: typeof a) => r.events.filter((e) => e.next_due != null);
+  const [left, right] = [detail(a), detail(z)];
+  const show = (value: number | undefined) =>
+    value == null ? "∅" : pid(value);
+  return (
+    <>
+      <div className="synced">
+        <span>
+          <GitFork />
+          Synchronized replay
+        </span>
+        {transport}
+      </div>
+      <div className="duo plots">
+        {[a, z].map((r, i) => {
+          const s = snapshot(r, time);
+          return (
+            <div key={i}>
+              <Timeline
+                r={r}
+                n={(i ? alt : b).workers}
+                end={end}
+                t={time}
+                selected={r.events.findLast((e) => e.end <= time)}
+                pick={(e) => seek(e.end)}
+                slider={slider}
+              />
+              <p data-testid="cursor">
+                {stamp(time)} · {s.waiting} waiting · {s.count} confirmed ·{" "}
+                {s.paid.length} settled
+              </p>
+            </div>
+          );
+        })}
+      </div>
+      <button
+        className="difference"
+        disabled={!f}
+        onClick={() => f && seek(f.at)}
+      >
+        <GitFork />
+        {f ? (
+          <>
+            <strong>First divergence · {stamp(f.at)}</strong>
+            {f.kind} · {diff(f.l)} vs {diff(f.r)}
+            <ArrowRight />
+          </>
+        ) : (
+          "Same dispatch and completion sequence"
+        )}
+      </button>
+      <section className="scroll">
+        <h3>Recovery and allocation</h3>
+        <p>
+          Retries scheduled A / B · {left.length} / {right.length}. First retry
+          · {retry(left[0])} / {retry(right[0])}.{" "}
+          {affected.length
+            ? "Winners A → B · " +
+              affected
+                .map(
+                  (s) =>
+                    "Slot " +
+                    s +
+                    " " +
+                    show(a.metrics.winners[s]) +
+                    " → " +
+                    show(z.metrics.winners[s]),
+                )
+                .join(", ")
+            : "Both runs have the same slot winners."}
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Final outcome</th>
+              <th>A · Baseline</th>
+              <th>B · Alternative</th>
+              <th>Δ B − A</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                "p95",
+                "throughput",
+                "recovery",
+                "attempts",
+                "amplification",
+                "utilization",
+                "confirmed",
+                "settled",
+                "reconciled",
+              ] as const
+            ).map((key, i) => {
+              const [l, r] = metrics.map((m) => m[key]),
+                mul = i === 5 ? 100 : 1,
+                d = [3, 6, 7, 8].includes(i) ? 0 : 2;
+              return (
+                <tr key={key}>
+                  <td>
+                    {
+                      [
+                        "p95 latency · ms",
+                        "Throughput · /s",
+                        "Recovery · ms",
+                        "Attempts",
+                        "Amplification · ×",
+                        "Utilization · %",
+                        "Confirmed",
+                        "Refunds settled",
+                        "Reconciled",
+                      ][i]
+                    }
+                  </td>
+                  {[l, r, l === null || r === null ? null : r - l].map(
+                    (v, k) => (
+                      <td key={k}>
+                        {k === 2 && v != null && v > 0 ? "+" : ""}
+                        {fmt(v === null ? null : v * mul, d)}
+                        {v != null && i === 5 && k === 2 ? " pp" : ""}
+                      </td>
+                    ),
+                  )}
+                </tr>
+              );
+            })}
+            <tr>
+              <td>Correctness & progress</td>
+              {metrics.map((m, i) => (
+                <td key={i} className={status(m) === "Passed" ? "mint" : "red"}>
+                  {status(m)}
+                </td>
+              ))}
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          First difference compares dispatch and completion records, including
+          exact timing. Wall-clock scheduling can vary independently of policy.
+          Lock release A / B · {stamp(a.release)} / {stamp(z.release)}.
+        </p>
+      </section>
+    </>
+  );
+}
+const rank = (names: string[], id: string) =>
+  names.includes(id) ? "#" + (names.indexOf(id) + 1) : "—";
+export function Validation({ x, rule }: { x: Experiment; rule: Rule }) {
+  const d = x.summary[rule].decision,
+    bs = x.branches.filter(
+      (b) => x.checkpoints[b.checkpoint].workload.rule === rule,
+    ),
+    cs = x.comparisons.filter((c) => c.rule === rule);
+  const [variant, V] = useState<Mode>("model"),
+    [sel, S] = useState(d.rankings.model[0] ?? tag(bs[0]));
+  const order = [...new Set([...d.rankings[variant], ...bs.map(tag)])];
+  const rows = order.map((id) => {
+    const batch = bs.filter((b) => tag(b) === id);
+    const average = (k: Mode) =>
+      mean(batch.flatMap((b) => b.executions[k].metrics.p95 ?? []));
+    return { id, sim: average(variant), obs: average("observed"), batch };
+  });
+  const max = (key: "sim" | "obs") =>
+    Math.max(1, ...rows.map((v) => v[key] ?? 0));
+  const errors = cs.flatMap((c) => c.error_pct ?? []);
+  const slots = bs.reduce(
+    (n, b) =>
+      n +
+      new Set(x.checkpoints[b.checkpoint].workload.jobs.map((j) => j.slot))
+        .size,
+    0,
+  );
+  const batch = rows.find((r) => r.id === sel)!.batch;
+  const checks = batch.flatMap((q) => keys.map((k) => q.executions[k].metrics));
+  const candidate = d.rankings.model[0];
+  const intervals = Object.entries(d.differences).filter(
+    ([name]) => sel === candidate || name === sel,
+  );
+  return (
+    <div className="validation">
+      <div className="panelhead">
+        <Scale />
+        Model credibility
+        <span className="grow" />
+        <span className={d.recommendation ? "mint" : "amber"}>
+          {d.recommendation
+            ? "Supported in sample · " + d.recommendation
+            : "Recommendation withheld"}
+        </span>
+      </div>
+      <div className="summary">
+        {[
+          ["Mean absolute p95 error", fmt(mean(errors), 2) + "%"],
+          [
+            "Slot disagreements",
+            cs.reduce((n, c) => n + c.slots.length, 0) + " / " + slots,
+          ],
+          [
+            "Pair inversions",
+            (d.pair_inversions ?? "—") + " / " + d.comparable_pairs,
+          ],
+          ["Matched runs", bs.length],
+        ].map(([s, v]) => (
+          <div key={s}>
+            <small>{s}</small>
+            <strong>{v}</strong>
+          </div>
+        ))}
+      </div>
+      <div className="validationGrid">
+        <div>
+          <section>
+            <h2>
+              <ChartNoAxesCombined />
+              Policy rankings
+              <select
+                aria-label="Sensitivity"
+                value={variant}
+                onChange={(e) => V(e.target.value as Mode)}
+              >
+                <option value="model">Nominal model</option>
+                <option value="late_release">Lock release +40 ms</option>
+                <option value="slow_service">Service +5 ms</option>
+              </select>
+            </h2>
+            <p>
+              Mean p95 per policy · Separate scales for virtual time and
+              observed wall time. Summary above uses the nominal model (
+              {errors.length} defined errors).
+            </p>
+            <div className="scroll">
+              <table className="ranking">
+                <thead>
+                  <tr>
+                    <th>Policy · workers</th>
+                    <th>Virtual ms</th>
+                    <th>Wall ms</th>
+                    <th>Rank change</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(({ id, sim, obs }) => (
+                    <tr
+                      key={id}
+                      onClick={() => S(id)}
+                      className={sel === id ? "current" : ""}
+                    >
+                      <td>
+                        <button aria-pressed={sel === id}>{id}</button>
+                      </td>
+                      {[sim, obs].map((v, i) => (
+                        <td key={i}>
+                          <div className="measure">
+                            <i
+                              className={i ? "mint" : "violet"}
+                              style={{
+                                width:
+                                  (100 * (v ?? 0)) / max(i ? "obs" : "sim") +
+                                  "%",
+                              }}
+                            />
+                            {fmt(v)}
+                          </div>
+                        </td>
+                      ))}
+                      <td>
+                        {rank(d.rankings[variant], id)} →{" "}
+                        {rank(d.rankings.observed, id)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Only eligible runs receive ranks. Safety violations or incomplete
+              reconciliation disqualify a policy. Ties use busy time and policy
+              label.
+            </p>
+          </section>
+          <div className="note">{warning}</div>
+        </div>
+        <aside>
+          <section>
+            <h2>
+              <FlaskConical />
+              {sel}
+            </h2>
+            <strong className={d.recommendation === sel ? "mint" : "amber"}>
+              {reasons[d.statuses[sel]]}
+            </strong>
+            <ul>
+              {d.reasons[sel].map((v, i) => (
+                <li key={i}>
+                  {v === "p95 error"
+                    ? "p95 error missing or above 20% on a paired run"
+                    : v.replaceAll("_", " ")}
+                </li>
+              ))}
+            </ul>
+            <dl>
+              {keys.map((k) => (
+                <div className="contents" key={k}>
+                  <dt>{modes[k]}</dt>
+                  <dd>{rank(d.rankings[k], sel)}</dd>
+                </div>
+              ))}
+              <dt>Unsafe runs</dt>
+              <dd>
+                {checks.filter((m) => m.violations.length).length} /{" "}
+                {checks.length}
+              </dd>
+              <dt>Incomplete runs</dt>
+              <dd>
+                {checks.filter((m) => m.unresolved.length).length} /{" "}
+                {checks.length}
+              </dd>
+            </dl>
+          </section>
+          <section>
+            <h3>Observed advantage · wall ms</h3>
+            <p>
+              Nominal leader {candidate ?? "—"} minus alternative. A paired
+              bootstrap 95% interval must lie below zero to support an
+              advantage.
+            </p>
+            {intervals.length ? (
+              <dl>
+                {intervals.map(([k, v]) => (
+                  <div key={k} className="contents">
+                    <dt>{k}</dt>
+                    <dd className={v.hi >= 0 ? "amber" : ""}>
+                      [{fmt(v.lo)}, {fmt(v.hi)}]
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p>No paired interval available.</p>
+            )}
+          </section>
+          <section>
+            <h3>Slot differences · nominal → observed</h3>
+            {batch.map((q) => {
+              const a = q.executions.model.metrics.winners,
+                z = q.executions.observed.metrics.winners,
+                c = cs.find((v) => v.id === q.id)!;
+              return (
+                <p key={q.id}>
+                  Seed {x.checkpoints[q.checkpoint].workload.seed} ·{" "}
+                  {c.slots
+                    .map(
+                      (i) =>
+                        "S" +
+                        i +
+                        " " +
+                        (a[i] == null ? "∅" : pid(a[i])) +
+                        " → " +
+                        (z[i] == null ? "∅" : pid(z[i])),
+                    )
+                    .join(", ") || "Matched"}
+                </p>
+              );
+            })}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -139,7 +139,7 @@ def export(path):
         summary[rule] = dict(decision=decide(selected), policies=aggregate(selected))
     meta = {k: v for k, v in fit.items() if k != "training"}
     output = dict(
-        schema="flowforge.experiment/1",
+        schema="counterturn.experiment/1",
         id=digest([planned, actual]),
         domain="deposit-reconciliation",
         clocks=dict(
@@ -158,6 +158,19 @@ def export(path):
         observed_actions=counts,
     )
     file = path / "experiment-v1.json"
+    return write_export(file, output)
+
+
+def write_export(file, output):
+    if file.exists():
+        saved = json.loads(file.read_text(encoding="utf8"))
+        if saved.get("schema") == "flowforge.experiment/1":
+            # Verify existing archives without changing their original bytes.
+            # Normalize tuples and numeric object keys as they appear on disk.
+            legacy = dict(output, schema=saved["schema"])
+            if saved != json.loads(json.dumps(legacy, allow_nan=False)):
+                raise ValueError("Archived evidence differs from regenerated export")
+            return saved
     with file.open("w", encoding="utf8") as stream:
         json.dump(output, stream, allow_nan=False, sort_keys=True)
     return output
