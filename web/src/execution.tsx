@@ -14,6 +14,10 @@ import {
 } from "lucide-react";
 import {
   actions,
+  type StockEvent,
+  type StockRun,
+  orderName,
+  workerStatus,
   fmt,
   stamp,
   pid,
@@ -24,8 +28,24 @@ import {
   type Run,
 } from "./data";
 import { usePlayer } from "./player";
-const worker = (n: Span["worker"]) =>
-  n === "provider" ? "Provider" : "Worker " + String(n + 1).padStart(2, "0");
+const stockTone = (e: StockEvent) =>
+  (
+    ({
+      receipt: "blue",
+      reserved: "violet",
+      expired: "amber",
+      cancelled: "gray",
+      partial: "blue",
+      shortage: "red",
+      stale: "gray",
+    }) as Record<string, string>
+  )[e.action] ?? "mint";
+const worker = (n: Span["worker"] | "stock") =>
+  n === "stock"
+    ? "Stock"
+    : n === "provider"
+      ? "Provider"
+      : "Worker " + String(n + 1).padStart(2, "0");
 const tone = (e: Span) =>
   e.action.startsWith("disconnect") || e.lost_ack
     ? "red"
@@ -72,10 +92,7 @@ function Network({
   const size = Math.max(300, n * 68 + 28),
     y = size / 2;
   const at = (i: number) => y + (i - (n - 1) / 2) * 68;
-  const inactive = (i: number) =>
-    i >= (r.capacity?.findLast((v) => v[0] <= t)?.[1] ?? n)
-      ? "Offline"
-      : "Idle";
+  const statusAt = (i: number) => workerStatus(r, t, i);
   const gate = t >= start && t < r.release;
   function link(
     x: number,
@@ -138,6 +155,7 @@ function Network({
     click: () => void,
     on = false,
   ) {
+    const caption = kind === "worker" ? title.replace("Worker ", "W") : title;
     const Icon = icon,
       h = kind === "worker" ? 48 : 88;
     return (
@@ -146,7 +164,9 @@ function Network({
         transform={"translate(" + x + "," + (mid - h / 2) + ")"}
         className={"node " + kind + (on ? " chosen" : "")}
         role="button"
-        aria-label={title + " · " + sub}
+        aria-label={
+          caption + " · " + sub + (kind === "worker" ? " · " + title : "")
+        }
         aria-pressed={on}
         tabIndex={0}
         onClick={click}
@@ -166,13 +186,13 @@ function Network({
               cy={24}
               r="4"
               fill={
-                sub === "Idle" || sub === "Offline"
+                sub === "Idle" || sub === "Offline" || sub === "Retired"
                   ? "var(--faint)"
                   : "var(--mint)"
               }
             />
             <text x={29} y="29">
-              {title}{" "}
+              {caption}{" "}
             </text>
             <text x={width - 13} textAnchor="end" y="29" className="sub">
               {sub}
@@ -218,7 +238,7 @@ function Network({
                 )
               }
             >
-              {worker(i)} · {e ? pid(e.pid) : inactive(i)}
+              {worker(i)} · {e ? statusAt(i) + " " + pid(e.pid) : statusAt(i)}
             </button>
           ))}
         </div>
@@ -258,7 +278,11 @@ function Network({
             at(i),
             174,
             worker(i),
-            active[i] ? pid(active[i]!.pid) : inactive(i),
+            active[i]
+              ? statusAt(i) === "Draining"
+                ? "Draining"
+                : "Active " + pid(active[i]!.pid)
+              : statusAt(i),
             "worker",
             Boxes,
             () => {
@@ -313,13 +337,20 @@ const Tracks = memo(
     filter?: number;
     marks?: number[];
     start?: number;
-    r: Run;
+    r: Run | StockRun;
     n: number;
     end: number;
-    selected?: Span;
-    pick: (e: Span) => void;
+    selected?: Span | StockEvent;
+    pick: (i: number) => void;
   }) {
-    const [expanded, expand] = useState<Span["worker"] | null>(null);
+    const [expanded, expand] = useState<Span["worker"] | "stock" | null>(null);
+    const release = "release" in r ? r.release : 0;
+    const rows: (Span["worker"] | "stock")[] = lanes(n);
+    if ("domain" in r) rows[n] = "stock";
+    const label = (e: Span | StockEvent) =>
+      "order" in e ? orderName(e.order) : pid(e.pid);
+    const text = (e: Span | StockEvent) =>
+      "order" in e ? e.action : actions[e.action];
     const ticks = Math.ceil(5 * zoom);
     const pct = (v: number) => (v * 100) / end + "%";
     const path = r.pressure
@@ -346,13 +377,13 @@ const Tracks = memo(
         <div
           className="release"
           style={{
-            display: r.release <= start ? "none" : undefined,
+            display: release <= start ? "none" : undefined,
             left: pct(start),
-            width: pct(Math.min(end, r.release) - start),
+            width: pct(Math.min(end, release) - start),
           }}
-          title={"Lock released at " + stamp(r.release)}
+          title={"Lock released at " + stamp(release)}
         />
-        {lanes(n).map((l) => (
+        {rows.map((l) => (
           <div className={"lane" + (l === expanded ? " expanded" : "")} key={l}>
             <span>
               <button
@@ -365,7 +396,11 @@ const Tracks = memo(
               </button>
             </span>
             {r.events
-              .filter((e) => e.worker === l && (filter < 0 || e.pid === filter))
+              .filter(
+                (e) =>
+                  e.worker === l &&
+                  (filter < 0 || ("order" in e ? e.order : e.pid) === filter),
+              )
               .map((e) => (
                 <button
                   key={e.id}
@@ -373,30 +408,31 @@ const Tracks = memo(
                     "#" +
                     e.id +
                     " · " +
-                    pid(e.pid) +
+                    label(e) +
                     " · " +
-                    actions[e.action] +
+                    text(e) +
                     " · " +
                     stamp(e.end)
                   }
-                  aria-label={
-                    "Event " + e.id + " " + pid(e.pid) + " " + actions[e.action]
-                  }
+                  aria-label={"Event " + e.id + " " + label(e) + " " + text(e)}
                   className={
                     "bar " +
-                    tone(e) +
+                    ("order" in e ? stockTone(e) : tone(e)) +
                     (e === selected
                       ? " selected"
-                      : e.pid === selected?.pid
+                      : selected && label(e) === label(selected)
                         ? " related"
                         : "") +
                     (marks.includes(e.id) ? " marked" : "")
                   }
                   tabIndex={-1}
-                  style={{ left: pct(e.start), width: pct(e.end - e.start) }}
-                  onClick={() => pick(e)}
+                  style={{
+                    left: pct(e.start),
+                    width: e.start === e.end ? "3px" : pct(e.end - e.start),
+                  }}
+                  onClick={() => pick(e.id)}
                 >
-                  <span>{pid(e.pid)}</span>
+                  <span>{label(e)}</span>
                 </button>
               ))}
           </div>
@@ -431,7 +467,7 @@ const Tracks = memo(
     a.selected === b.selected &&
     a.n === b.n,
 );
-export function Timeline({
+export function Timeline<T extends Span | StockEvent>({
   zoom = 1,
   filter,
   marks,
@@ -443,7 +479,14 @@ export function Timeline({
   selected,
   pick,
   slider,
-}: { end: number; slider: React.ReactNode } & GraphProps) {
+}: { end: number; slider: React.ReactNode } & Omit<
+  GraphProps,
+  "r" | "selected" | "pick"
+> & {
+    r: (Run | StockRun) & { events: T[] };
+    selected: T | undefined;
+    pick: (e: T) => void;
+  }) {
   return (
     <div
       className="timeline"
@@ -454,7 +497,19 @@ export function Timeline({
         } as React.CSSProperties
       }
     >
-      <Tracks {...{ r, n, end, selected, pick, zoom, filter, marks, start }} />
+      <Tracks
+        {...{
+          r,
+          n,
+          end,
+          selected,
+          pick: (i: number) => pick(r.events[i] as T),
+          zoom,
+          filter,
+          marks,
+          start,
+        }}
+      />
       <div className="needle" style={{ left: (100 * t) / end + "%" }} />
       {slider}
     </div>

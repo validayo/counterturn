@@ -25,3 +25,9 @@ CREATE TABLE outbox(
     FOREIGN KEY(pid,cents,status) REFERENCES ledger(pid,cents,status)
 );
 CREATE TABLE availability(ready boolean);
+CREATE TABLE exhausted(
+    pid integer NOT NULL REFERENCES deposits,
+    delivery integer PRIMARY KEY REFERENCES inbox,
+    attempt integer NOT NULL CHECK(attempt >= 0),
+    at_ms double precision NOT NULL
+);

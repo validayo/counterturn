@@ -2,7 +2,7 @@
 
 import random
 
-from engine import Calendar, restore
+from engine import Calendar, restore, resize_pool, finish_worker
 from workloads import deliveries, delay
 
 
@@ -65,7 +65,7 @@ def simulate(trace, base, policy, workers, overhead, late=0, extra=0):
     return resume(begin(trace, base, policy, workers, overhead, late, extra))
 
 
-def resume(saved, *, stop=None, change=None, workers=None):
+def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
     """Resume a trusted snapshot. Stop after all completions and dispatch at a given millisecond."""
     if saved["schema"] != VERSION:
         raise ValueError("Unsupported checkpoint")
@@ -96,36 +96,23 @@ def resume(saved, *, stop=None, change=None, workers=None):
     done = {i for i, *_ in state["ledger"]}
     cut = snap["cut"]
     now = snap["now"]
-    capacity = snap.get("capacity")
-    target = capacity[-1][1] if capacity else len(idle) + len(busy)
-    if workers is not None:
-        if (
-            treatment is None
-            or not now
-            or type(workers) is not int
-            or not 1 <= workers <= 8
-        ):
-            raise ValueError("Invalid capacity intervention")
-        if target != workers:
-            if capacity is None:
-                capacity = snap["capacity"] = [[0, target, target]]
-            occupied = {event[2] for event in busy}
-            idle[:] = [i for i in idle if i < workers]
-            idle.extend(i for i in range(target, workers) if i not in occupied)
-            target = workers
-            capacity.append([now, target, len(idle) + len(busy)])
-            # A ready queue is considered at 'now' before any future completion.
+    target, capacity = resize_pool(snap, idle, busy, workers)
     exhausted = snap["exhausted"]
     limit = 4000 if treatment is None else 100000
+    if horizon is not None:
+        if type(horizon) is not int or not now < horizon <= limit:
+            raise ValueError("Invalid observation horizon")
+        limit = horizon
     while queue or busy:
         previous = len(events)
         t = min(
             queue[0][0] if queue and idle else float("inf"),
             busy[0][0] if busy else float("inf"),
         )
-        now = max(now, t)
-        if now >= limit:
+        if t > limit:
+            now = limit
             break
+        now = max(now, t)
         while busy.ready(now):
             end, phase, w, task, start = busy.take()
             due, did, i, n = task
@@ -145,14 +132,7 @@ def resume(saved, *, stop=None, change=None, workers=None):
                 locks[slot] = finish
                 busy.schedule((finish, 2, w, task, start))
                 continue
-            if w < target:
-                idle.append(w)
-            else:
-                effective = len(idle) + len(busy)
-                if capacity[-1][0] == end:
-                    capacity[-1][2] = effective
-                else:
-                    capacity.append([end, target, effective])
+            finish_worker(w, idle, busy, target, capacity, end)
             crash = i == 0 and not cut and phase == 2 and trace["disconnect"] != "none"
             if crash:
                 cut = True
@@ -199,6 +179,8 @@ def resume(saved, *, stop=None, change=None, workers=None):
                     action="disconnect_" + trace["disconnect"] if crash else action,
                 )
             )
+        if now == limit:
+            break
         while idle and queue.ready(now):
             task = queue.take()
             duration = jobs[task[2]]["service"] + snap["service_extra"]
@@ -237,6 +219,13 @@ def resume(saved, *, stop=None, change=None, workers=None):
     result = dict(
         state=state, events=events, duration=now, release=release, clock="virtual_ms"
     )
+    if (
+        horizon is not None
+        or busy
+        or queue
+        or len(state["paid"]) != len(state["outbox"])
+    ):
+        result["terminal"] = dict(horizon=limit, queue=list(queue), busy=list(busy))
     if capacity:
         result["capacity"] = capacity
     return result

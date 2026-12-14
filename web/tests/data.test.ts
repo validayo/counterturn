@@ -147,3 +147,25 @@ test("Pareto membership requires feasibility, complete metrics and strict improv
   );
   assert.deepEqual(pareto([]), []);
 });
+
+test("inventory efficiency cannot dominate through fewer shipments or unsafe allocation", () => {
+  const row = (
+    cost: number,
+    orders: number,
+    units: number,
+    reasons: string[] = [],
+  ) => ({ objectives: [12, cost, 42, orders, units], reasons });
+  assert.deepEqual(
+    pareto(
+      [
+        row(10, 15, 33, ["oversell"]),
+        row(176, 11, 24),
+        row(176, 11, 23),
+        row(212, 11, 26),
+        row(176, 10, 24),
+      ],
+      [3, 4],
+    ),
+    ["Rejected", "Frontier", "Dominated", "Frontier", "Dominated"],
+  );
+});

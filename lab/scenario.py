@@ -4,6 +4,8 @@ import json
 import random
 import sys
 
+import inventory
+from engine import fields
 from evaluation import measure
 from exploration import choices, summarize
 from model import digest
@@ -23,14 +25,6 @@ RANGES = dict(
     expiry=(5, 1500),
 )
 RETRY = dict(budget=(0, 5), delay=(1, 60))
-
-
-def fields(value, numbers, other):
-    if type(value) is not dict or value.keys() != numbers.keys() | other:
-        raise ValueError("Unexpected fields")
-    for key, (lo, hi) in numbers.items():
-        if type(value[key]) is not int or not lo <= value[key] <= hi:
-            raise ValueError(key)
 
 
 def strategy(value):
@@ -80,7 +74,9 @@ DEPTH = 4
 def freeze(source, at, parent=None, **decision):
     if type(at) is not int or not source["now"] < at < 100000:
         raise ValueError("Invalid boundary")
-    snap = json.loads(json.dumps(resume(source, stop=at, **decision)))
+    stock = source["schema"] == inventory.VERSION
+    advance = inventory.resume if stock else resume
+    snap = json.loads(json.dumps(advance(source, stop=at, **decision)))
     point = dict(
         at=at,
         id=digest(snap if parent is None else [parent, snap]),
@@ -88,20 +84,38 @@ def freeze(source, at, parent=None, **decision):
         recorded=len(snap["events"]),
         waiting=sum(item[0] <= at for item in snap["queue"]),
         pending=len(snap["queue"]),
-        obligations=len(snap["state"]["outbox"]),
     )
+    if stock:
+        point["reserved"] = sum(v["status"] == "reserved" for v in snap["orders"])
+    else:
+        point["obligations"] = len(snap["state"]["outbox"])
     return snap, point
 
 
 def lineage(request, config, trace, source):
+    stock = source["schema"] == inventory.VERSION
+    choose = inventory.choices if stock else choices
+    validate = inventory.strategy if stock else strategy
+
+    def execute(start, **decision):
+        if stock:
+            return inventory.resume(start, **decision)
+        return measure(trace, resume(start, **decision), config["workers"])
+
     searching = "grid" in request
+    constraints = None
     if searching:
+        if not stock and "constraints" in request:
+            request = request.copy()
+            constraints = request.pop("constraints")
+            if constraints is None:
+                raise ValueError("Outcome bounds")
         fields(
             request,
             {"version": (1, 1)},
             {"config", "path", "grid", "index", "checkpoint", "parent", "at"},
         )
-        grid = choices(request["grid"])
+        grid = choose(request["grid"])
         index = request["index"]
         if (
             type(index) is not int
@@ -109,13 +123,17 @@ def lineage(request, config, trace, source):
             or type(request["path"]) is not list
         ):
             raise ValueError("Grid index")
-        workers, policy, delay, budget = grid[index]
+        workers, *values = grid[index]
+        if stock:
+            change = dict(rule=values[0], expiry=values[1])
+        else:
+            change = dict(policy=values[0], delay=values[1], budget=values[2])
         step = dict(
             workers=workers,
             parent=request["parent"],
             at=request["at"],
             checkpoint=request["checkpoint"],
-            change=dict(policy=policy, delay=delay, budget=budget),
+            change=change,
         )
         request = dict(config=config, version=1, path=[*request["path"], step])
     fields(
@@ -127,7 +145,9 @@ def lineage(request, config, trace, source):
     if type(path) is not list or len(path) + int("at" in request) > DEPTH:
         raise ValueError("Branch depth limit")
     base = dict(workload=digest(trace), trace=trace)
-    result = dict(base, run=measure(trace, resume(source), config["workers"]))
+    if stock:
+        base.update(domain="inventory", evidence="simulation")
+    result = dict(base, run=execute(source))
     result["id"] = digest(result)
     decision = {}
     for depth, step in enumerate(path):
@@ -139,15 +159,14 @@ def lineage(request, config, trace, source):
         )
         if step["checkpoint"] != point["id"]:
             raise ValueError("Stale checkpoint")
-        decision = dict(change=strategy(step["change"]), workers=step["workers"])
+        decision = dict(change=validate(step["change"]), workers=step["workers"])
         parent = result["run"]
-        raw = resume(source, **decision)
-        result = dict(
-            base, point=point, step=step, run=measure(trace, raw, config["workers"])
-        )
+        result = dict(base, point=point, step=step, run=execute(source, **decision))
         result["id"] = digest(result)
     if searching:
-        return summarize(result, parent, config)
+        if stock:
+            return inventory.summarize(result, parent)
+        return summarize(result, parent, config, constraints)
     if "at" in request:
         source, point = freeze(
             source, request["at"], result["id"] if path else None, **decision
@@ -166,6 +185,11 @@ def run(request):
     ):
         raise ValueError("Unexpected request")
     config = request["config"]
+    if type(config) is dict and config.get("domain") == "inventory":
+        trace = inventory.materialize(config)
+        if set(request) == {"config"}:
+            request = dict(request, path=[], version=1)
+        return lineage(request, config, trace, inventory.begin(trace, config))
     trace = scenario(config)
     source = begin(
         trace,

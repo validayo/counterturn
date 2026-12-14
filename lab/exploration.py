@@ -3,20 +3,31 @@
 from itertools import product
 from math import isfinite, prod
 
+from evaluation import utility
+
 MAX_CANDIDATES = 24
 AXES = ("workers", "policy", "delay", "budget")
 
 
 def choices(grid):
-    if type(grid) is not dict or grid.keys() != set(AXES):
+    return enumerate_grid(
+        grid,
+        AXES,
+        dict(workers=(1, 8), delay=(1, 60), budget=(0, 5)),
+        {"policy": ("fixed", "backoff", "jitter")},
+    )
+
+
+def enumerate_grid(grid, axes, limits, enums):
+    if type(grid) is not dict or grid.keys() != set(axes):
         raise ValueError("Grid axes")
-    limits = dict(workers=(1, 8), delay=(1, 60), budget=(0, 5))
+
     for axis, values in grid.items():
         if type(values) is not list or not 1 <= len(values) <= MAX_CANDIDATES:
             raise ValueError("Grid size")
         for value in values:
-            if axis == "policy":
-                if value not in ("fixed", "backoff", "jitter"):
+            if axis in enums:
+                if value not in enums[axis]:
                     raise ValueError(axis)
             else:
                 lo, hi = limits[axis]
@@ -26,10 +37,10 @@ def choices(grid):
             raise ValueError("Duplicate value")
     if prod(map(len, grid.values())) > MAX_CANDIDATES:
         raise ValueError("Candidate limit")
-    return list(product(*(sorted(grid[key]) for key in AXES)))
+    return list(product(*(sorted(grid[key]) for key in axes)))
 
 
-def summarize(result, parent, config):
+def summarize(result, parent, config, constraints=None):
     m = result["run"]["metrics"]
     before, after = parent["metrics"]["winners"], m["winners"]
     changes = sorted(
@@ -40,6 +51,20 @@ def summarize(result, parent, config):
         reasons.append(f"{len(m['unresolved'])} unresolved")
     if m["reconciled"] != config["count"]:
         reasons.append("Incomplete reconciliation")
+    quality = utility(result["trace"], result["run"]["state"], m)
+    if m.get("horizon_limited"):
+        reasons.append("Observation window ended")
+    if constraints is not None:
+        if (
+            type(constraints) is not dict
+            or constraints.keys() != {"minimum", "maxExpired"}
+            or any(type(v) is not int or not 0 <= v <= 48 for v in constraints.values())
+        ):
+            raise ValueError("Outcome bounds")
+        if (quality["valid_confirmations"] or 0) < constraints["minimum"]:
+            reasons.append("Confirmation minimum missed")
+        if quality["expired_refunds"] > constraints["maxExpired"]:
+            reasons.append("Expired refund limit exceeded")
     capacity = m.get("capacity_ms", m["elapsed"] * config["workers"])
     recovery = m["recovery"] if config["duration"] else 0
     objectives = [m["p95"], capacity, m["busy"], m["amplification"], recovery]
@@ -51,6 +76,7 @@ def summarize(result, parent, config):
         step=result["step"],
         metrics=m,
         changed=changes,
+        utility=quality,
         objectives=objectives,
         reasons=reasons,
         exhausted=len(result["run"]["state"]["exhausted"]),
