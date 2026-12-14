@@ -142,7 +142,22 @@ secrets*.yaml
 client_secret*.json
 # Local-only research, drafts and experiment artifacts
 /.local-docs/
-/docs/
+/docs/*
+!/docs/architecture.md
+!/docs/cases.md
+!/docs/evidence.md
+!/docs/guide.md
+/examples/*
+!/examples/branches.json
+!/examples/dispositions.json
+!/examples/study.json
+!/examples/validation.csv
+!/examples/verify.py
+/media/*
+!/media/inventory-comparison.png
+!/media/priority-disagreement.png
+!/media/refund-comparison.png
+!/media/strategy-frontier.png
 /research/
 /results/
 /benchmarks/output/
@@ -150,6 +165,7 @@ client_secret*.json
 /notes/
 /plans/
 /[rR][eE][aA][dD][mM][eE]*
+!/README.md
 *[-_]handoff.*
 *[-_]transcript.*
 *.session.*

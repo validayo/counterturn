@@ -1,5 +1,6 @@
 """Scan actual index blobs including forced additions, without printing their contents."""
 
+from hashlib import sha256
 import re
 import subprocess
 import sys
@@ -28,7 +29,20 @@ patterns = {
 }
 
 
+# Only the four reviewed screenshots may contain binary data.
+SCREENSHOTS = {
+    "media/inventory-comparison.png": "bb7dfab04ebefe85f90761c396eaabc274661b3b8a67f6109a39e41b0324d345",
+    "media/priority-disagreement.png": "d065f7a34fffe508cba6f0cd7ad0f17703d65a74c7387129d728aff6e5dab15f",
+    "media/refund-comparison.png": "9818848581a512a1eda89e9418319ea3925cf9a05b8b2f2cad810041217ddfa9",
+    "media/strategy-frontier.png": "38b7d37924d0f9005ea6d3aca81c3504e06548c4c5a5ceefb36b368501619431",
+}
+
+
 def inspect(name, blob):
+    if name in SCREENSHOTS:
+        if sha256(blob).hexdigest() != SCREENSHOTS[name]:
+            return ["unrecognized screenshot content"]
+        return []
     # One historical SHA-256 fixture for the synthetic worker checkpoint.
     if (
         name == ".gitleaksignore"
@@ -113,6 +127,25 @@ REQUIRED |= frozenset("""lab/transactions.py lab/test_transactions.py""".split()
 
 
 REQUIRED |= frozenset("""web/src/studies.tsx""".split())
+
+
+REQUIRED |= frozenset(
+    {
+        "LICENSE",
+        "README.md",
+        "THIRD-PARTY-NOTICES.txt",
+        "docs/architecture.md",
+        "docs/cases.md",
+        "docs/evidence.md",
+        "docs/guide.md",
+        "examples/branches.json",
+        "examples/dispositions.json",
+        "examples/study.json",
+        "examples/validation.csv",
+        "examples/verify.py",
+    }
+)
+REQUIRED |= SCREENSHOTS.keys()
 
 
 def publishable(path):

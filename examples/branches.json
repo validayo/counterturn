@@ -1,0 +1,71 @@
+{
+  "booking": {
+    "request": {
+      "config": {
+        "seed": 305,
+        "count": 48,
+        "gap": 0,
+        "workers": 8,
+        "service": 1,
+        "start": 0,
+        "duration": 500,
+        "duplicate": 100,
+        "loss": 100,
+        "expiry": 150,
+        "rule": "race",
+        "retry": {
+          "policy": "fixed",
+          "budget": 5,
+          "delay": 1
+        }
+      },
+      "version": 1,
+      "path": [
+        {
+          "at": 5,
+          "workers": 8,
+          "change": {
+            "policy": "backoff",
+            "delay": 60,
+            "budget": 5
+          },
+          "checkpoint": "95e2a8c1c6696e92e67c8956ee5af01c1b2bead71d0b5c3e7248fa333dbf16c8",
+          "parent": "174222e3bbb6c0b2860efee4e9c41b3a3a9a10ff196b98800fa97fb6d97b32b7"
+        }
+      ]
+    },
+    "expected_hash": "8a889d9eb5a1aa629c8b16554f5ac970f8de151226cf60c6be803354e51995ef"
+  },
+  "inventory": {
+    "request": {
+      "config": {
+        "domain": "inventory",
+        "seed": 73,
+        "count": 16,
+        "gap": 3,
+        "workers": 2,
+        "service": 8,
+        "expiry": 13,
+        "duplicate": 50,
+        "rule": "complete",
+        "stock": 5,
+        "replenish": 4,
+        "arrival": 21
+      },
+      "version": 1,
+      "path": [
+        {
+          "at": 8,
+          "workers": 4,
+          "change": {
+            "rule": "partial",
+            "expiry": 40
+          },
+          "checkpoint": "b2695fc662a53ec29dba2a4cd315fcc22b2a5fa506a02774526397b05f0a06b1",
+          "parent": "6d1fca896a332e0809f7380b9a904117d3481205603f79f21e4df95e73eaa619"
+        }
+      ]
+    },
+    "expected_hash": "1001f8fa674af8f22a8f7af95aa1654991abe0d5902e8ea118a72014b0b97626"
+  }
+}
