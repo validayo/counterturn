@@ -230,7 +230,7 @@ function strategy(v: Decision) {
 async function simulate<T>(
   config: Config,
   more: object = {},
-  cancel?: AbortSignal,
+  path = "/api/simulate",
 ): Promise<T> {
   const {
     inventory,
@@ -257,16 +257,53 @@ async function simulate<T>(
         rule,
       }
     : config;
-  const res = await fetch("/api/simulate", {
+  const res = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    signal: cancel
-      ? AbortSignal.any([cancel, AbortSignal.timeout(8000)])
-      : AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(8000),
     body: JSON.stringify({ config: inputs, ...more }),
   });
   if (!res.ok) throw Error(await res.text());
   return res.json();
+}
+type Observation = {
+  elapsed: number;
+  accounting: {
+    terminal: "horizon" | "drained";
+    horizon: number;
+    progress: boolean;
+    safe: boolean;
+    pending: number;
+    ready: number;
+    future: number;
+    active: number;
+    completed: number;
+    exhausted: number;
+    accepted: number;
+    latency_samples: number;
+    unsettled: number;
+  };
+};
+function denseEntry(): Entry {
+  return {
+    ...fresh(),
+    name: "Retry pressure",
+    config: {
+      ...defaults,
+      count: 48,
+      workers: 8,
+      gap: 0,
+      service: 1,
+      start: 0,
+      duration: 500,
+      duplicate: 100,
+      loss: 100,
+      retry: { policy: "fixed", budget: 5, delay: 1 },
+    },
+  };
+}
+function difference(a: number, b: number) {
+  return a + " → " + b + " (" + (b > a ? "+" : "") + (b - a) + ")";
 }
 function fresh(): Entry {
   return {
@@ -303,10 +340,13 @@ export function useDesigner(
     [busy, B] = useState(false),
     [error, Err] = useState(""),
     [info, I] = useState("");
+  const [limit, setLimit] = useState("45"),
+    [preview, setPreview] = useState<Observation>();
   const [rev, U] = useState(0);
   const c = entry.config,
     stock = c.inventory;
   function update(next: Partial<Entry>) {
+    setPreview(undefined);
     edit({
       ...entry,
       ...next,
@@ -341,12 +381,14 @@ export function useDesigner(
     }
   }
   function reset(v: Entry) {
+    setPreview(undefined);
     advancedTo(false);
     edit(v);
     I("");
     Err("");
   }
   function run(v: Entry) {
+    setPreview(undefined);
     void work(async () => {
       const result = await simulate<RecordRun>(v.config);
       if (v.id && v.id !== result.id)
@@ -577,6 +619,13 @@ export function useDesigner(
     const parent = selected.id;
     const controller = new AbortController();
     cancel.current = controller;
+    const stop = () =>
+      report((current) =>
+        current?.phase === "Running"
+          ? { ...current, phase: "Cancelling" }
+          : current,
+      );
+    controller.signal.addEventListener("abort", stop, { once: true });
     const job: Search = {
       bounds: space.constraints
         ? space.constraints.minimum +
@@ -597,23 +646,35 @@ export function useDesigner(
     pickTo("");
     void work(async () => {
       const rows: Candidate[] = [];
+      let key: string | undefined;
       try {
+        key = await simulate<string>(
+          c,
+          {
+            version: 1,
+            path: pathOf(owner),
+            grid: space.grid,
+            constraints: space.constraints,
+            index: 0,
+            at: p.at,
+            parent,
+            checkpoint: p.id,
+          },
+          "/api/search",
+        );
         for (let index = 0; index < job.total; index++) {
           controller.signal.throwIfAborted();
-          const res = await simulate<Candidate>(
-            c,
-            {
-              version: 1,
-              path: pathOf(owner),
-              grid: space.grid,
-              constraints: space.constraints,
-              index,
-              at: p.at,
-              parent,
-              checkpoint: p.id,
-            },
-            controller.signal,
-          );
+          const response = await fetch("/api/simulate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Search": key },
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(8000),
+            ]),
+            body: JSON.stringify(index),
+          });
+          if (!response.ok) throw Error(await response.text());
+          const res: Candidate = await response.json();
           controller.signal.throwIfAborted();
           if (
             res.workload !== root.workload ||
@@ -629,13 +690,33 @@ export function useDesigner(
           });
         }
       } catch (error) {
+        let confirmed = false;
+        if (key) {
+          try {
+            const response = await fetch("/api/cancel", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Search": key },
+              body: "{}",
+              signal: AbortSignal.timeout(6000),
+            });
+            confirmed = response.ok && (await response.json()) === true;
+          } catch {
+            confirmed = false;
+          }
+        }
         report({
           ...job,
           rows,
-          phase: controller.signal.aborted ? "Cancelled" : "Stopped",
+          phase:
+            controller.signal.aborted && confirmed ? "Cancelled" : "Stopped",
         });
-        if (!controller.signal.aborted) throw error;
+        if (!confirmed && key)
+          throw Error(
+            "Could not verify worker shutdown. The server enforces a five-second job limit.",
+          );
+        if (!controller.signal.aborted || !key) throw error;
       } finally {
+        controller.signal.removeEventListener("abort", stop);
         cancel.current = null;
       }
     });
@@ -942,6 +1023,97 @@ export function useDesigner(
             </fieldset>
           </form>
           <aside>
+            <section className="examples">
+              <h3>Reproducible examples</h3>
+              <p>
+                Load a seeded configuration, then run it or edit the inputs.
+              </p>
+              {(
+                [
+                  ["Outage recovery", fresh],
+                  ["Retry pressure", denseEntry],
+                  ["Inventory allocation", stockEntry],
+                ] as const
+              ).map(([label, create]) => (
+                <button
+                  key={label}
+                  disabled={busy}
+                  onClick={() => reset(create())}
+                >
+                  {label}
+                </button>
+              ))}
+            </section>
+            {!stock && (
+              <section className="examples">
+                <h3>Observation window</h3>
+                <label className="field">
+                  Stop at (ms)
+                  <input
+                    disabled={busy}
+                    type="number"
+                    min="1"
+                    max="4000"
+                    value={limit}
+                    onChange={(e) => {
+                      setPreview(undefined);
+                      setLimit(e.target.value);
+                    }}
+                  />
+                </label>
+                <button
+                  disabled={
+                    busy ||
+                    !Number.isInteger(+limit) ||
+                    +limit < 1 ||
+                    +limit > 4000
+                  }
+                  onClick={() =>
+                    void work(async () => {
+                      setPreview(undefined);
+                      setPreview(
+                        await simulate<Observation>(c, { horizon: +limit }),
+                      );
+                    })
+                  }
+                >
+                  Preview window
+                </button>
+                <div role="status">
+                  {preview ? (
+                    <>
+                      <b>
+                        {preview.accounting.terminal === "horizon"
+                          ? "Horizon reached"
+                          : preview.accounting.progress
+                            ? "Drained"
+                            : "Drained with unresolved payments"}{" "}
+                        · {stamp(preview.elapsed)}
+                      </b>
+                      <p>
+                        {preview.accounting.latency_samples} of{" "}
+                        {preview.accounting.accepted} payments reconciled ·{" "}
+                        {preview.accounting.unsettled} refunds outstanding ·
+                        safety {preview.accounting.safe ? "passed" : "failed"}
+                      </p>
+                      <p>
+                        {preview.accounting.completed} attempts completed ·{" "}
+                        {preview.accounting.pending} pending (
+                        {preview.accounting.active} active,{" "}
+                        {preview.accounting.ready} ready,{" "}
+                        {preview.accounting.future} future) ·{" "}
+                        {preview.accounting.exhausted} exhausted
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      Preview the simulated workload at 1–4,000 ms. A full run
+                      uses its usual completion limit.
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
             <section>
               <details className="gridSettings">
                 <summary>Strategy grid · {space.count} candidates</summary>
@@ -1068,6 +1240,14 @@ export function useDesigner(
                   {recipe?.name}
                 </button>
               </>
+            )}
+            {recipe && (mode === "branch" || mode === "compare") && (
+              <button
+                onClick={() => void work(() => restorePoint(recipe.point))}
+              >
+                Fork · {displayName(recipe.point.parent)} at{" "}
+                {stamp(recipe.point.at)}
+              </button>
             )}
             {entry.points.length > 0 && (
               <select
@@ -1306,8 +1486,8 @@ export function useDesigner(
               <div className="axisLine">
                 {search?.phase === "Running" && (
                   <span>
-                    Cancellation stops new requests. One active computation may
-                    finish within five seconds.
+                    One isolated worker · 5 s limit · Cancel stops computation
+                    and keeps received rows.
                   </span>
                 )}
                 {search?.phase === "Running" && (
@@ -1316,6 +1496,9 @@ export function useDesigner(
                   </button>
                 )}
               </div>
+              {search?.phase === "Cancelling" && (
+                <p role="status">Stopping the active worker…</p>
+              )}
               {search && (
                 <StrategyResults
                   search={search}
@@ -1352,6 +1535,60 @@ export function useDesigner(
                   {" · "}
                   {sourceLabel(recipe)}
                 </section>
+              </div>
+              <div className="outcomeLine">
+                <strong>Final simulation · A → B</strong>
+                {child.domain === "inventory" &&
+                baseline.domain === "inventory" ? (
+                  <>
+                    <span>
+                      Full orders{" "}
+                      {difference(
+                        baseline.run.metrics.fulfilled,
+                        child.run.metrics.fulfilled,
+                      )}
+                    </span>
+                    <span>
+                      Shipped units{" "}
+                      {difference(
+                        baseline.run.metrics.units,
+                        child.run.metrics.units,
+                      )}
+                    </span>
+                    <span>
+                      Expired{" "}
+                      {difference(
+                        baseline.run.metrics.expired,
+                        child.run.metrics.expired,
+                      )}
+                    </span>
+                  </>
+                ) : child.domain !== "inventory" &&
+                  baseline.domain !== "inventory" ? (
+                  <>
+                    <span>
+                      Confirmed{" "}
+                      {difference(
+                        baseline.run.metrics.confirmed,
+                        child.run.metrics.confirmed,
+                      )}
+                    </span>
+                    <span>
+                      Refunds settled{" "}
+                      {difference(
+                        baseline.run.metrics.settled,
+                        child.run.metrics.settled,
+                      )}
+                    </span>
+                    <span>
+                      Unresolved{" "}
+                      {difference(
+                        baseline.run.metrics.unresolved.length,
+                        child.run.metrics.unresolved.length,
+                      )}
+                    </span>
+                  </>
+                ) : null}
               </div>
               <Session owner={child} scope={baseline.id}>
                 {child.domain === "inventory" &&

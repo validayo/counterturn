@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 from threading import BoundedSemaphore
+from searches import Searches
 from scenario import LIMIT as RESPONSE_LIMIT
 import subprocess
 from urllib.parse import urlsplit
@@ -97,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(6)
 
     def do_POST(self):
-        if self.path != "/api/simulate":
+        if self.path not in ("/api/simulate", "/api/search", "/api/cancel"):
             return self.send_error(501)
         host = self.headers.get("Host")
         port = self.server.server_port
@@ -117,6 +118,9 @@ class Handler(BaseHTTPRequestHandler):
             or not 0 < int(size) <= 2048
         ):
             return self.send_body(b"Invalid request size", "text/plain", 413)
+        keys = self.headers.get_all("X-Search", [])
+        if self.path != "/api/simulate" or keys:
+            return self.search(int(size), keys)
         if not self.server.slots.acquire(blocking=False):
             return self.send_body(b"Simulation busy", "text/plain", 429)
         try:
@@ -140,6 +144,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(b"Time limit exceeded", "text/plain", 408)
         finally:
             self.server.slots.release()
+
+    def search(self, size, keys):
+        searches = self.server.searches
+        try:
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise ValueError("Incomplete")
+            if self.path == "/api/search":
+                if keys:
+                    raise ValueError("Unexpected key")
+                job = searches.start(body)
+                if job is None:
+                    return self.send_body(b"Simulation busy", "text/plain", 429)
+                try:
+                    return self.send_body(
+                        json.dumps(job.key).encode(), "application/json"
+                    )
+                except OSError:
+                    job.close()
+                    raise
+            if len(keys) != 1 or not re.fullmatch("[0-9a-f]{32}", keys[0]):
+                raise ValueError("Invalid search")
+            job = searches.get(keys[0])
+            if self.path == "/api/cancel":
+                if job:
+                    job.close()
+                return self.send_body(b"true", "application/json")
+            if job is None:
+                return self.send_body(b"Search expired", "text/plain", 410)
+            try:
+                return self.send_body(job.pull(body), "application/json")
+            except OSError:
+                job.close()
+                raise
+        except (ValueError, TypeError, RecursionError, OSError):
+            return self.send_body(b"Invalid or interrupted search", "text/plain", 400)
 
     def do_GET(self):
         port = self.server.server_port
@@ -177,9 +217,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(b"Not found", "text/plain", 404)
 
 
+class WorkbenchServer(ThreadingHTTPServer):
+    def server_close(self):
+        if hasattr(self, "searches"):
+            self.searches.stop()
+        super().server_close()
+
+
 def server(port):
-    listener = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    listener = WorkbenchServer(("127.0.0.1", port), Handler)
     listener.slots = BoundedSemaphore(2)
+    listener.searches = Searches(listener.slots)
     listener.cases = json.dumps(investigations()).encode()
     return listener
 

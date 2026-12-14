@@ -29,7 +29,7 @@ class Retired(Exception):
     """Capacity changed while the worker was polling for a claim."""
 
 
-def observe_finite(cluster, trace, config, plan, *, warm=False):
+def observe_finite(cluster, trace, config, plan, *, warm=False, timed=False):
     if trace["failure_start"] or trace["disconnect"] != "none":
         raise ValueError("Only initial outages without disconnect are supported")
     initial = config["workers"]
@@ -87,7 +87,12 @@ def observe_finite(cluster, trace, config, plan, *, warm=False):
                     lock.wait(0.01)
                     continue
             try:
-                span = claim(db, trace, None, now, admission, finite=retry)
+                phases = {} if timed else None
+                span = claim(
+                    db, trace, None, now, admission, finite=retry, phases=phases
+                )
+                if span and timed:
+                    span["phases"] = phases
             except Retired:
                 continue
             if span:
@@ -129,7 +134,10 @@ def observe_finite(cluster, trace, config, plan, *, warm=False):
         for task in tasks:
             task.result(timeout=6)
         while now() < 4000:
-            payment = send(db, provider, now)
+            phases = {} if timed else None
+            payment = send(db, provider, now, phases=phases)
+            if payment and timed:
+                payment["phases"] = phases
             if payment is None:
                 break
             events.append(dict(worker="provider", **payment))

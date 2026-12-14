@@ -351,6 +351,28 @@ const Tracks = memo(
       "order" in e ? orderName(e.order) : pid(e.pid);
     const text = (e: Span | StockEvent) =>
       "order" in e ? e.action : actions[e.action];
+    const lanesByWorker = useMemo(() => {
+      const grouped = new Map<
+        Span["worker"] | "stock",
+        (Span | StockEvent)[][]
+      >();
+      const compact = r.events.length > 240 && zoom === 1 && filter < 0;
+      const bin = (v: number) => Math.floor((v * 20) / end);
+      for (const e of r.events) {
+        if (filter >= 0 && ("order" in e ? e.order : e.pid) !== filter)
+          continue;
+        let groups = grouped.get(e.worker);
+        if (!groups) {
+          groups = [];
+          grouped.set(e.worker, groups);
+        }
+        const last = groups.at(-1);
+        if (compact && last && bin(last[0].start) === bin(e.start))
+          last.push(e);
+        else groups.push([e]);
+      }
+      return grouped;
+    }, [r, end, zoom, filter]);
     const ticks = Math.ceil(5 * zoom);
     const pct = (v: number) => (v * 100) / end + "%";
     const path = r.pressure
@@ -395,13 +417,41 @@ const Tracks = memo(
                 {worker(l)} {l === expanded ? "−" : "+"}
               </button>
             </span>
-            {r.events
-              .filter(
-                (e) =>
-                  e.worker === l &&
-                  (filter < 0 || ("order" in e ? e.order : e.pid) === filter),
-              )
-              .map((e) => (
+            {lanesByWorker.get(l)?.map((group) => {
+              const e = group[0];
+              if (group.length > 1) {
+                const tail = group[group.length - 1];
+                const focused = selected && group.includes(selected);
+                const description =
+                  group.length +
+                  " events · " +
+                  stamp(e.start) +
+                  " to " +
+                  stamp(tail.end) +
+                  " · inspect #" +
+                  e.id;
+                return (
+                  <button
+                    className={
+                      "bar cluster" +
+                      (focused ? " selected" : "") +
+                      (group.some((v) => marks.includes(v.id)) ? " marked" : "")
+                    }
+                    key={e.id}
+                    aria-label={description}
+                    title={description}
+                    tabIndex={-1}
+                    style={{
+                      left: pct(e.start),
+                      width: pct(tail.end - e.start),
+                    }}
+                    onClick={() => pick(e.id)}
+                  >
+                    <span>×{group.length}</span>
+                  </button>
+                );
+              }
+              return (
                 <button
                   key={e.id}
                   title={
@@ -434,7 +484,8 @@ const Tracks = memo(
                 >
                   <span>{label(e)}</span>
                 </button>
-              ))}
+              );
+            })}{" "}
           </div>
         ))}
         <div className="lane">
@@ -1313,6 +1364,12 @@ export function Execution({
             playing,
           }}
         />
+        {r.events.length > 240 && zoom === 1 && filter < 0 && (
+          <div className="clusterHint">
+            Grouped by start time · Zoom in for individual bars or use Select
+            event for exact navigation.
+          </div>
+        )}
         {guideStep > 0 && (
           <div className="guide">
             {guideStep} / {clues.length} · {clues[guideStep - 1][1]}

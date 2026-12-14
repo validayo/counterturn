@@ -97,6 +97,11 @@ def begin(trace, c):
 
 
 def resume(saved, *, stop=None, workers=None, change=None):
+    state = advance(saved, stop=stop, workers=workers, change=change)
+    return state if stop is not None else measure(state)
+
+
+def advance(saved, *, stop=None, workers=None, change=None, event_limit=600):
     if saved["schema"] != VERSION:
         raise ValueError("Wrong domain")
     s = restore(saved)
@@ -138,7 +143,7 @@ def resume(saved, *, stop=None, workers=None, change=None):
             cal[0][0] for cal in [external, busy] + ([queue] if idle else []) if cal
         )
         now = max(now, next_at)
-        if now >= 100000 or len(events) > 600:
+        if now >= 100000 or len(events) > event_limit:
             raise ValueError("Inventory bound")
         while external.ready(now):
             _, phase, i = external.take()
@@ -200,7 +205,7 @@ def resume(saved, *, stop=None, workers=None, change=None):
             return s
     if stop is not None:
         raise ValueError("Choose an inventory worker completion")
-    return measure(s)
+    return s
 
 
 def audit(trace, state, events):
@@ -212,6 +217,7 @@ def audit(trace, state, events):
     received = [0] * 3
     statuses = ["pending"] * len(jobs)
     held = {}
+    reserved = [0] * 3
     admissions = {}
     delivered = set()
     receipts = 0
@@ -250,6 +256,7 @@ def audit(trace, state, events):
             if a == "reserved":
                 held[i] = v
                 for k, n in enumerate(v):
+                    reserved[k] += n
                     free[k] -= n
         elif a in ("expired", "cancelled", "fulfilled", "partial"):
             if a in ("fulfilled", "partial") and i in delivered:
@@ -257,7 +264,8 @@ def audit(trace, state, events):
             if held.get(i) != v or i not in held:
                 errors.add("unreserved_effect")
             else:
-                held.pop(i)
+                for k, n in enumerate(held.pop(i)):
+                    reserved[k] -= n
                 deadline = admissions[i]["deadline"]
                 cancel = jobs[i]["cancel"]
                 if a in ("expired", "cancelled"):
@@ -288,14 +296,13 @@ def audit(trace, state, events):
         if e["free"] != free or e["shipped"] != shipped:
             errors.add("journal_balance")
         if any(
-            free[k] + shipped[k] + sum(v[k] for v in held.values())
-            != trace["initial"][k] + received[k]
+            free[k] + shipped[k] + reserved[k] != trace["initial"][k] + received[k]
             for k in range(3)
         ):
             errors.add("conservation")
     if receipts != 1 or state["received"] != received:
         errors.add("missing_receipt")
-    if held:
+    if held or any(reserved):
         errors.add("reservation_leak")
     if len(admissions) != len(jobs) or len(state["orders"]) != len(jobs):
         errors.add("silent_loss")

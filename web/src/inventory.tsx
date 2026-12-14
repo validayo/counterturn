@@ -52,6 +52,14 @@ const vector = (v: number[]) =>
     .join(" · ") || "None";
 function Ledger({ r, w, t }: { r: StockRun; w: StockTrace; t: number }) {
   const { free, held, shipped, received } = stockAt(r, w, t);
+  const states: string[] = w.orders.map(() => "scheduled");
+  for (const e of r.events) {
+    if (e.end > t) break;
+    if (e.order >= 0) states[e.order] = e.status;
+  }
+  const count = (...names: string[]) =>
+    states.filter((s) => names.includes(s)).length;
+
   return (
     <div className="stockLedger">
       <div className="panelhead">
@@ -80,6 +88,14 @@ function Ledger({ r, w, t }: { r: StockRun; w: StockTrace; t: number }) {
             </span>
           </div>
         ))}
+      </div>
+      <div className="outcomeLine flowCounts">
+        <b>Orders</b>
+        <span>{count("scheduled")} scheduled</span>
+        <span>{count("reserved")} held</span>
+        <span>{count("fulfilled", "partial")} shipped</span>
+        <span>{count("expired", "cancelled")} released</span>
+        <span>{count("shortage")} short</span>
       </div>
       <div className="strip">
         {Array.from({ length: r.metrics.peak_workers }, (_, i) => (

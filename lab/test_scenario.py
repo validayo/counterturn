@@ -30,6 +30,21 @@ CONFIG = {
 
 
 class ScenarioTests(unittest.TestCase):
+    def test_observation_preview_preserves_unfinished_work(self):
+        a = run(dict(config=CONFIG, horizon=1))["accounting"]
+        self.assertEqual(a["terminal"], "horizon")
+        self.assertEqual(a["pending"], a["active"] + a["ready"] + a["future"])
+        self.assertGreater(a["active"], 0)
+        self.assertEqual(a["completed"], 0)
+        full = run(dict(config=CONFIG, horizon=4000))
+        self.assertEqual(full["accounting"]["terminal"], "drained")
+        self.assertEqual(full["workload"], run(dict(config=CONFIG))["workload"])
+        for value in (None, True, 0, 4001, 2.5):
+            with self.assertRaises(ValueError):
+                run(dict(config=CONFIG, horizon=value))
+        with self.assertRaises(ValueError):
+            run(dict(config=CONFIG, horizon=5, at=2))
+
     def test_freeze_every_boundary(self):
         for rule in ("race", "priority"):
             for policy in ("fixed", "backoff", "jitter"):

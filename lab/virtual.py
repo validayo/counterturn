@@ -65,7 +65,16 @@ def simulate(trace, base, policy, workers, overhead, late=0, extra=0):
     return resume(begin(trace, base, policy, workers, overhead, late, extra))
 
 
-def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
+def resume(
+    saved,
+    *,
+    stop=None,
+    change=None,
+    workers=None,
+    horizon=None,
+    event_limit=600,
+    timing=None,
+):
     """Resume a trusted snapshot. Stop after all completions and dispatch at a given millisecond."""
     if saved["schema"] != VERSION:
         raise ValueError("Unsupported checkpoint")
@@ -122,13 +131,16 @@ def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
                 if not trace.get("failure_start", 0) <= end < release:
                     gate = end
                 elif end + 4 < release:
-                    busy.schedule((end + 4, 1, w, task, start))
+                    penalty = timing.draw("timeout", did, n) if timing else 0
+                    busy.schedule((end + 4 + penalty, 1, w, task, start))
                     continue
                 else:
                     gate = release
                 finish = max(gate, locks.get(slot, 0)) + (
                     0 if i in done else trace["lock_ms"]
                 )
+                if timing:
+                    finish += timing.draw("duplicate" if i in done else "write", did, n)
                 locks[slot] = finish
                 busy.schedule((finish, 2, w, task, start))
                 continue
@@ -184,8 +196,10 @@ def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
         while idle and queue.ready(now):
             task = queue.take()
             duration = jobs[task[2]]["service"] + snap["service_extra"]
+            if timing:
+                duration += timing.draw("admission", task[1], task[3])
             busy.schedule((now + duration, 0, idle.pop(), task, now))
-        if treatment is not None and len(events) > 600:
+        if treatment is not None and len(events) > event_limit:
             raise ValueError("Event limit")
         if stop is not None and now == stop and len(events) > previous:
             snap.update(
@@ -208,12 +222,20 @@ def resume(saved, *, stop=None, change=None, workers=None, horizon=None):
     for box in sorted(state["outbox"]):
         if now >= limit:
             break
-        now += 1
+        cost = timing.draw("provider", box[0], 0) if timing else 1
+        if now + cost > limit:
+            now = limit
+            break
+        now += cost
         state["paid"].append([box[0], box[1], now])
         box[2] = True
         events.append(
             dict(
-                pid=box[0], worker="provider", action="settled", start=now - 1, end=now
+                pid=box[0],
+                worker="provider",
+                action="settled",
+                start=now - cost,
+                end=now,
             )
         )
     result = dict(
