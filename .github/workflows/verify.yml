@@ -22,10 +22,21 @@ jobs:
           GITLEAKS_ENABLE_COMMENTS: 'false'
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
       - run: python -m pip install -r requirements.txt
-      - name: Locate isolated PostgreSQL binaries
+      - name: Install maintained PostgreSQL reference dependencies
         run: |
-          test -x /usr/lib/postgresql/16/bin/initdb
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-16 postgresql-client-16 libpq5 libssl3t64
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Verify PostgreSQL server, client and Python driver
+        run: |
+          postgres --version
+          psql --version
+          dpkg-query -W postgresql-16 postgresql-client-16 libpq5 libssl3t64
+          python - <<'PY'
+          from psycopg import pq
+          print("Psycopg implementation:", pq.__impl__, "libpq:", pq.version())
+          assert pq.__impl__ == "python"
+          PY
       - run: ruff check lab tools && ruff format --check lab tools
       - run: python -m unittest discover -s lab -v
       - run: python tools/regression.py
