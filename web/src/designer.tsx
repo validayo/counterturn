@@ -673,7 +673,12 @@ export function useDesigner(
             ]),
             body: JSON.stringify(index),
           });
-          if (!response.ok) throw Error(await response.text());
+          if (!response.ok)
+            throw Error(
+              response.status === 410
+                ? "The worker expired. Received rows remain partial. Restart the search to complete the grid."
+                : await response.text(),
+            );
           const res: Candidate = await response.json();
           controller.signal.throwIfAborted();
           if (
@@ -881,6 +886,9 @@ export function useDesigner(
             <fieldset disabled={busy}>
               <div className="designTitle">
                 <h2>Experiment designer</h2>
+                <a className="jumpExamples" href="#examples">
+                  Browse examples ↓
+                </a>
                 <button
                   type="button"
                   onClick={() => reset(stock ? stockEntry() : fresh())}
@@ -1024,7 +1032,9 @@ export function useDesigner(
           </form>
           <aside>
             <section className="examples">
-              <h3>Reproducible examples</h3>
+              <h3 id="examples" tabIndex={-1}>
+                Reproducible examples
+              </h3>
               <p>
                 Load a seeded configuration, then run it or edit the inputs.
               </p>
@@ -1035,13 +1045,27 @@ export function useDesigner(
                   ["Inventory allocation", stockEntry],
                 ] as const
               ).map(([label, create]) => (
-                <button
-                  key={label}
-                  disabled={busy}
-                  onClick={() => reset(create())}
-                >
-                  {label}
-                </button>
+                <div className="seedChoice" key={label}>
+                  <button
+                    aria-describedby={"seed-" + label.replaceAll(" ", "-")}
+                    disabled={busy}
+                    onClick={() => {
+                      reset(create());
+                      I(label + " loaded");
+                      document
+                        .querySelector<HTMLInputElement>(".formHeading input")
+                        ?.focus();
+                    }}
+                  >
+                    {label}
+                  </button>
+                  <span
+                    id={"seed-" + label.replaceAll(" ", "-")}
+                    className="exampleSeed"
+                  >
+                    Seed {label === "Inventory allocation" ? 73 : defaults.seed}
+                  </span>
+                </div>
               ))}
             </section>
             {!stock && (
@@ -1268,7 +1292,7 @@ export function useDesigner(
                 ))}
               </select>
             )}
-            {!child && !tree && entry.branches.length > 0 && (
+            {!tree && entry.branches.length > 0 && (
               <select
                 aria-label="Reopen branch"
                 value=""
@@ -1282,7 +1306,8 @@ export function useDesigner(
                 </option>
                 {entry.branches.map((r, i) => (
                   <option key={r.id + ":" + i} value={i}>
-                    {r.name} · {stamp(r.point.at)} · {strategy(r.change)}
+                    {r.name} · {displayName(r.point.parent)} at{" "}
+                    {stamp(r.point.at)} · {strategy(r.change)}
                   </option>
                 ))}
               </select>
@@ -1497,7 +1522,7 @@ export function useDesigner(
                 )}
               </div>
               {search?.phase === "Cancelling" && (
-                <p role="status">Stopping the active worker…</p>
+                <p role="status">Stopping the worker and releasing its slot…</p>
               )}
               {search && (
                 <StrategyResults

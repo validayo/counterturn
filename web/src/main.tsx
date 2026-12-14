@@ -44,6 +44,7 @@ import {
   editing,
   useShortcutSettings,
 } from "./ui";
+import { useStudies } from "./studies";
 import { useDesigner } from "./designer";
 const views = ["Execution", "Compare", "Failures", "Validation", "Design"];
 const icons = [Activity, GitFork, Bug, ChartNoAxesCombined, SlidersHorizontal];
@@ -76,6 +77,7 @@ function App() {
     () => P(true),
     () => P(!panel),
   );
+  const studies = useStudies(view === 3);
   const synthetic = custom && !!studio.active && view < 2;
   function navigate(v: number) {
     V(v);
@@ -147,13 +149,15 @@ function App() {
   const rule = (q: Branch) => x!.checkpoints[q.checkpoint].workload.rule;
   const seed = (q: Branch) => x!.checkpoints[q.checkpoint].workload.seed;
   const selection =
-    view === 4
-      ? "draft"
-      : view === 2
-        ? "witness"
-        : synthetic
-          ? "local:" + studio.active!.key
-          : "study:" + name;
+    view === 3 && studies.selected
+      ? "offline"
+      : view === 4
+        ? "draft"
+        : view === 2
+          ? "witness"
+          : synthetic
+            ? "local:" + studio.active!.key
+            : "study:" + name;
   function switchTo(value: string) {
     const key = value.slice(value.indexOf(":") + 1);
     if (value.startsWith("local:")) {
@@ -207,6 +211,11 @@ function App() {
             value={selection}
             onChange={(e) => switchTo(e.target.value)}
           >
+            {view === 3 && studies.selected && (
+              <option value="offline" disabled>
+                {studies.selected}
+              </option>
+            )}
             {view === 4 && (
               <option disabled value="draft">
                 Design · {studio.draft.name || "Untitled"}
@@ -257,6 +266,7 @@ function App() {
           <input
             hidden
             ref={file}
+            aria-label="Experiment file"
             type="file"
             accept=".json"
             onChange={(e) => {
@@ -313,7 +323,9 @@ function App() {
                 ? "Witnesses"
                 : synthetic
                   ? studio.active!.name
-                  : name}
+                  : view === 3 && studies.selected
+                    ? studies.selected
+                    : name}
           </h1>
           {busy && (
             <div className="loading" role="status">
@@ -338,7 +350,10 @@ function App() {
               </button>
             </div>
           )}
-          {view === 4 || synthetic ? (
+          {view === 3 && studies.selector}
+          {view === 3 && studies.content ? (
+            studies.content
+          ) : view === 4 || synthetic ? (
             studio.content
           ) : view === 2 ? (
             <Session owner={Failures}>

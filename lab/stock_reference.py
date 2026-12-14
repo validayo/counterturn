@@ -8,13 +8,16 @@ from time import perf_counter, sleep
 from inventory_sql import admit, finish
 
 
-def observe(cluster, trace, config, *, intervene=False, scale=8):
+def observe(cluster, trace, config, *, intervene=False, scale=8, target=4):
     """No virtual journal or schedule input. One tick is scale wall milliseconds."""
     jobs = trace["orders"]
     if not (1 <= scale <= 10 and 1 <= len(jobs) <= 24 and 1 <= config["workers"] <= 8):
         raise ValueError("Probe bounds")
-    if intervene and config["workers"] >= 4:
-        raise ValueError("Only capacity increases to four")
+    if intervene and (
+        type(target) is not int or target not in (1, 4) or target == config["workers"]
+    ):
+        raise ValueError("Use a different target of one or four")
+    capacity = config["workers"]
     external = [(trace["arrival"], 0, -1)]
     for j in jobs:
         heappush(external, (j["at"], 3, j["id"]))
@@ -132,12 +135,20 @@ def observe(cluster, trace, config, *, intervene=False, scale=8):
                         wall=now(),
                     )
                 )
-                idle.append(worker)
+                if worker < capacity:
+                    idle.append(worker)
             while ready and ready[0][0] <= tick and idle:
                 active[pool.submit(serve)] = (idle.pop(), *heappop(ready))
             if completed and intervene and changed is None:
-                changed = dict(tick=tick, wall=now(), workers=4)
-                idle.extend(range(config["workers"], 4))
+                changed = dict(
+                    tick=tick,
+                    wall=now(),
+                    workers=target,
+                    draining=sorted(w for w, *_ in active.values() if w >= target),
+                )
+                idle[:] = [w for w in idle if w < target]
+                idle.extend(range(capacity, target))
+                capacity = target
                 continue
             targets = ([external[0][0]] if external else []) + (
                 [ready[0][0]] if ready and idle else []
@@ -173,6 +184,8 @@ def observe(cluster, trace, config, *, intervene=False, scale=8):
 def verify(trace, orders, free, shipments):
     errors = set()
     sent = dict(shipments)
+    if any(i < 0 or i >= len(orders) for i in sent):
+        errors.add("unknown_order")
     if len(sent) != len(shipments):
         errors.add("duplicate")
     remaining = [a + b for a, b in zip(trace["initial"], trace["receipt"], strict=True)]
@@ -188,7 +201,8 @@ def verify(trace, orders, free, shipments):
             ):
                 errors.add("shipment")
             if (
-                sent[i] < job["at"] + job["delay"] + trace["service"]
+                o["deadline"] is None
+                or sent[i] < job["at"] + job["delay"] + trace["service"]
                 or sent[i] >= o["deadline"]
                 or (job["cancel"] is not None and sent[i] >= job["cancel"])
             ):
@@ -198,9 +212,16 @@ def verify(trace, orders, free, shipments):
         elif status not in ("cancelled", "expired", "shortage"):
             errors.add("incomplete")
         elif status == "cancelled" and (
-            job["cancel"] is None or job["cancel"] > o["deadline"]
+            o["deadline"] is None
+            or job["cancel"] is None
+            or job["cancel"] > o["deadline"]
         ):
             errors.add("cancel")
+        elif status == "expired" and (
+            o["deadline"] is None
+            or (job["cancel"] is not None and job["cancel"] <= o["deadline"])
+        ):
+            errors.add("expiry")
         elif (status == "shortage") == any(units):
             errors.add("reservation")
     if free != remaining or min(free) < 0:

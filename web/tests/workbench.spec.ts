@@ -106,7 +106,7 @@ test("validation follows the export and sensitivity rankings", async ({
 test("reject invalid and oversized imports, retain evidence and render explicit decision states", async ({
   page: p,
 }) => {
-  const input = p.locator("input[type=file]");
+  const input = p.getByLabel("Experiment file");
   const upload = (buffer: Buffer) =>
     input.setInputFiles({
       name: "sample.json",
@@ -860,6 +860,11 @@ test("inspect unfinished attempts and navigate a grouped retry history", async (
   await select.selectOption("255");
   await expect(select).toHaveValue("255");
   await expect(p.locator(".bar.cluster.selected")).toHaveCount(1);
+  const group = p.getByLabel("Event in selected group");
+  await expect(group).toHaveValue("255");
+  await group.selectOption({ index: 0 });
+  await expect(select).toHaveValue(await group.inputValue());
+  await select.selectOption("255");
   for (let j = 0; j < 2; j++) {
     const scan = await new AxeBuilder({ page: p })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
@@ -872,4 +877,105 @@ test("inspect unfinished attempts and navigate a grouped retry history", async (
   await btn("Events").click();
   await p.keyboard.press("End");
   await expect(p.locator(".row[aria-pressed=true]")).toContainText("#575");
+});
+
+test("read offline studies by case and retain the previous study on invalid input", async ({
+  page: p,
+}) => {
+  const sample = {
+    id: "case-a",
+    split: "Evaluation",
+    session: "Cold",
+    model: "Offline clock",
+    conditions: "Repeated outage",
+    required: true,
+    comparable: true,
+    safe: true,
+    complete: true,
+    verdict: "Different allocation",
+    differences: "Slot 1",
+    timing: [30, 40],
+    primary: [3, 4],
+    secondary: [6000, 4000],
+    outstanding: [0, 0],
+    detail: "Timing miss",
+  };
+  const file = {
+    format: "counterturn.studies/1",
+    studies: [
+      {
+        id: "timed",
+        title: "Timed comparison",
+        domain: "booking",
+        source: "a".repeat(40),
+        scope: "Illustrative synthetic test",
+        reason: "Recovery differs",
+        rows: [sample, { ...sample, id: "case-b", timing: [55, 45] }],
+      },
+    ],
+  };
+  await p.route("**/api/studies", (route) => route.fulfill({ json: file }));
+  await p.keyboard.press("4");
+  await p.getByLabel("Validation study").selectOption("timed");
+  await expect(p.locator(".evidenceBody table")).toContainText("-10");
+  await button(p, "Next case").press("Enter");
+  await expect(p.getByLabel("Individual case")).toHaveValue("case-b");
+  await expect(p.locator(".evidenceBody table")).toContainText("+10");
+  const input = p.getByLabel("Study file");
+  for (const data of [
+    Buffer.from("{}"),
+    Buffer.alloc(4194305),
+    Buffer.from(JSON.stringify(file).replace("[30,40]", "[30,-40]")),
+  ]) {
+    await input.setInputFiles({
+      name: "sample.json",
+      mimeType: "application/json",
+      buffer: data,
+    });
+    await expect(p.getByRole("alert")).toContainText(
+      "Previous evidence retained",
+    );
+    await expect(p.getByLabel("Individual case")).toHaveValue("case-b");
+  }
+  await input.setInputFiles({
+    name: "valid.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(file)),
+  });
+  await expect(p.locator(".studySelector")).toContainText(
+    "provenance unverified",
+  );
+  for (const width of [1440, 390]) {
+    await p.setViewportSize({ width, height: 900 });
+    const scan = await new AxeBuilder({ page: p })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    expect(
+      scan.violations.map((v) => [
+        v.id,
+        v.nodes[0].target,
+        v.nodes[0].failureSummary,
+      ]),
+    ).toEqual([]);
+    await button(p, "Change theme").click();
+  }
+  await p.setViewportSize({ width: 320, height: 850 });
+  expect(
+    await p.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await p.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  await expect(p.locator(".evidenceBody caption")).toHaveCSS(
+    "white-space",
+    "normal",
+  );
+  expect(
+    await p.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await p.evaluate(() => {
+    document.documentElement.style.fontSize = "";
+  });
+  await p.getByLabel("Validation study").selectOption("");
+  await expect(p.getByLabel("Sensitivity")).toBeVisible();
 });

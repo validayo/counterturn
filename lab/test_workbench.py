@@ -55,6 +55,17 @@ class WorkbenchTests(unittest.TestCase):
             try:
                 self.assertEqual(json.loads(request("/api/list")[1]), ["example"])
                 self.assertEqual(request("/api/run/example"), (200, b"{}"))
+                self.assertEqual(request("/api/studies")[0], 404)
+                studies = Path(root) / "studies-v1.json"
+                studies.write_bytes(b"{}")
+                self.assertEqual(request("/api/studies"), (200, b"{}"))
+                self.assertEqual(
+                    request("/api/studies", Origin="https://invalid.example")[0], 403
+                )
+                self.assertEqual(request("/api/studies", "POST")[0], 501)
+                self.assertEqual(request("/api/studies/other")[0], 404)
+                studies.write_bytes(b" " * (4 * 1024 * 1024 + 1))
+                self.assertEqual(request("/api/studies")[0], 413)
                 self.assertEqual(
                     request("/api/run/example", Host="invalid.example")[0], 403
                 )
