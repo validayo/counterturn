@@ -103,12 +103,16 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host")
         port = self.server.server_port
         if (
-            host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
+            len(self.headers.get_all("Host", [])) != 1
+            or len(self.headers.get_all("Origin", [])) > 1
+            or host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
             or self.headers.get("Origin") != f"http://{host}"
         ):
             return self.send_body(b"Forbidden", "text/plain", 403)
-        if self.headers.get_content_type() != "application/json" or self.headers.get(
-            "Transfer-Encoding"
+        if (
+            len(self.headers.get_all("Content-Type", [])) != 1
+            or self.headers.get_content_type() != "application/json"
+            or "Transfer-Encoding" in self.headers
         ):
             return self.send_body(b"Expected JSON", "text/plain", 415)
         size = self.headers.get("Content-Length", "")
@@ -168,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid search")
             job = searches.get(keys[0])
             if self.path == "/api/cancel":
+                if body.strip() != b"{}":
+                    raise ValueError("Expected empty object")
                 if job:
                     job.close()
                 return self.send_body(b"true", "application/json")
@@ -185,11 +191,29 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_port
         host = self.headers.get("Host")
         if (
-            host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
+            len(self.headers.get_all("Host", [])) != 1
+            or len(self.headers.get_all("Origin", [])) > 1
+            or host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
             or self.headers.get("Origin", f"http://{host}") != f"http://{host}"
         ):
             return self.send_body(b"Forbidden", "text/plain", 403)
         name = urlsplit(self.path).path
+        if name == "/api/studies":
+            path = DATA / "studies-v1.json"
+            try:
+                if (
+                    path.is_file()
+                    and not path.is_symlink()
+                    and path.resolve().parent == DATA.resolve()
+                ):
+                    with path.open("rb") as stream:
+                        raw = stream.read(4 * 1024 * 1024 + 1)
+                    if len(raw) > 4 * 1024 * 1024:
+                        return self.send_body(b"Study limit", "text/plain", 413)
+                    return self.send_body(raw, "application/json")
+            except OSError:
+                return self.send_body(b"Unavailable", "text/plain", 503)
+            return self.send_body(b"Not found", "text/plain", 404)
         if name == "/api/list":
             return self.send_body(
                 json.dumps(list(sources())).encode(), "application/json"
