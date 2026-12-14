@@ -104,7 +104,11 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None, phases=None):
             with db.transaction():
                 db.execute("SET LOCAL lock_timeout='4ms'")
                 stamp("gate")
-                db.execute("SELECT * FROM availability")
+                try:
+                    db.execute("SELECT * FROM availability")
+                except psycopg.errors.LockNotAvailable:
+                    stamp("detected")
+                    raise
                 stamp("available")
                 db.execute("SET LOCAL lock_timeout='2000ms'")
                 stamp("lock")
@@ -125,6 +129,8 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None, phases=None):
                         "SELECT min(pid) FROM deposits WHERE slot=%s", (slot,)
                     ).fetchone()[0]
                     at = now()
+                    if phases is not None:
+                        phases["disposition"] = at
                     eligible = trace["rule"] == "race" or senior == pid
                     action = (
                         "confirm"
@@ -140,6 +146,7 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None, phases=None):
                             "INSERT INTO outbox(pid,cents) VALUES(%s,%s)", (pid, cents)
                         )
         except psycopg.errors.LockNotAvailable:
+            stamp("rolled_back")
             action = "timeout"
         stamp("decision")
         lost = action != "timeout" and lose_ack and n == 0
@@ -159,7 +166,10 @@ def claim(db, trace, policy, now, hook=normal, *, finite=None, phases=None):
                     )
                     again = False
                 else:
-                    due_next = now() + wait
+                    origin = now()
+                    if phases is not None:
+                        phases["retry_origin"] = origin
+                    due_next = origin + wait
         stamp("scheduled")
         db.execute(
             """UPDATE inbox SET done=%s,tries=tries+1,due=coalesce(%s,due)
@@ -217,7 +227,11 @@ def send(db, provider, now, hook=normal, *, phases=None):
         pid, cents = row
         start = now()
         hook("dispatch", pid)
+        if phases is not None:
+            phases["dispatch"] = start
         with provider.transaction():
+            if phases is not None:
+                phases["transfer_start"] = now()
             inserted = provider.execute(
                 "INSERT INTO transfers VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
                 (pid, cents, now()),
