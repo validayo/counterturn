@@ -2,11 +2,11 @@
 
 Counterturn is a local engineering workbench for branching deterministic simulations, testing recovery strategies, and comparing predicted outcomes against independently executed systems.
 
-[![Two booking timelines at the same checkpoint. One run exhausted its retries. The other reconciled 48 refunds.](media/refund-comparison.png)](https://github.com/validayo/counterturn/releases/download/v0.1.0/demo.mp4)
+[![Two booking timelines at the same checkpoint. One run exhausted its retries. The other reconciled 48 refunds.](media/refund-comparison.png)](https://validayo.github.io/counterturn/watch/#demo)
 
-[Watch the 64-second demonstration](https://github.com/validayo/counterturn/releases/download/v0.1.0/demo.mp4) · [Follow the technical walkthrough](https://github.com/validayo/counterturn/releases/download/v0.1.0/technical.mp4)
+[Watch the 64-second demonstration](https://validayo.github.io/counterturn/watch/#demo) · [Follow the technical walkthrough](https://validayo.github.io/counterturn/watch/#technical)
 
-English captions for the [demonstration](https://github.com/validayo/counterturn/releases/download/v0.1.0/demo.vtt) and [walkthrough](https://github.com/validayo/counterturn/releases/download/v0.1.0/technical.vtt)
+Download the original videos ([demo](https://github.com/validayo/counterturn/releases/download/v0.1.0/demo.mp4) · [walkthrough](https://github.com/validayo/counterturn/releases/download/v0.1.0/technical.mp4)) or the English captions for the [demonstration](https://github.com/validayo/counterturn/releases/download/v0.1.0/demo.vtt) and [walkthrough](https://github.com/validayo/counterturn/releases/download/v0.1.0/technical.vtt)
 
 ## Start with a failure
 
